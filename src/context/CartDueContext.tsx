@@ -31,7 +31,15 @@ const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 export interface PaginatedCartDueRecordsParams {
   page: number;
   pageSize: number;
-  sortBy: 'record_date' | 'remaining_amount' | 'original_amount' | 'paid_amount' | 'client_name' | 'provider_name' | 'status';
+  sortBy:
+    | 'record_date'
+    | 'remaining_amount'
+    | 'original_amount'
+    | 'paid_amount'
+    | 'client_name'
+    | 'provider_name'
+    | 'clinic_name'
+    | 'status';
   sortDir: 'asc' | 'desc';
   search?: string;
   clientIdSearch?: string;
@@ -67,6 +75,7 @@ interface CartDueContextType {
   cartNgos: CartDueNGO[];
   clinicMappings: CartDueClinicMapping[];
   clinicMappingsReady: boolean;
+  clinicColumnReady: boolean;
   loading: boolean;
   syncError: string | null;
   isAuthenticatedSession: boolean;
@@ -335,6 +344,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [cartNgos, setCartNgos] = useState<CartDueNGO[]>([]);
   const [clinicMappings, setClinicMappings] = useState<CartDueClinicMapping[]>([]);
   const [clinicMappingsReady, setClinicMappingsReady] = useState(true);
+  const [clinicColumnReady, setClinicColumnReady] = useState(true);
   const [loading, setLoading] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [filters, setFilters] = useState<CartDueFilterState>(initialFilters);
@@ -393,6 +403,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         batchRes,
         errRes,
         clinicMapRes,
+        clinicColCheckRes,
       ] = await Promise.all([
         supabase.from('cart_due_ngo_master').select('*').order('ngo_name', { ascending: true }),
         supabase.from('cart_due_records').select('*').order('record_date', { ascending: false }),
@@ -405,6 +416,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         supabase.from('cart_due_import_batches').select('*').order('created_at', { ascending: false }),
         supabase.from('cart_due_import_errors').select('*').order('created_at', { ascending: false }),
         supabase.from('cart_due_clinic_mappings').select('*').order('created_at', { ascending: false }),
+        supabase.from('cart_due_records').select('id,clinic_name').limit(1),
       ]);
 
       const errors: string[] = [];
@@ -482,6 +494,12 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else {
         setClinicMappings((clinicMapRes.data || []) as CartDueClinicMapping[]);
         setClinicMappingsReady(true);
+      }
+
+      if (clinicColCheckRes.error && isMissingTableOrColumnError(clinicColCheckRes.error)) {
+        setClinicColumnReady(false);
+      } else if (!clinicColCheckRes.error) {
+        setClinicColumnReady(true);
       }
 
       if (errors.length > 0) {
@@ -1172,6 +1190,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         client_type: data.client_type,
         ngo_name: data.ngo_name,
         clinic_name: clinicNameDisplay,
+        clinics: assignedClinics.length > 0 ? assignedClinics : ['Unassigned Clinic'],
         clinic_source: clinicSourceDisplay,
         total_original_due: round2(data.total_original_due),
         total_paid: paid,
@@ -1550,9 +1569,14 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         if (params.search?.trim()) {
           const safe = params.search.trim().replace(/[,()]/g, ' ');
-          query = query.or(
-            `client_name.ilike.%${safe}%,client_id.ilike.%${safe}%,provider_name.ilike.%${safe}%,ngo_name.ilike.%${safe}%`
-          );
+          const searchFields = [
+            `client_name.ilike.%${safe}%`,
+            `client_id.ilike.%${safe}%`,
+            `provider_name.ilike.%${safe}%`,
+            `ngo_name.ilike.%${safe}%`,
+            ...(clinicColumnReady ? [`clinic_name.ilike.%${safe}%`] : []),
+          ];
+          query = query.or(searchFields.join(','));
         }
 
         const win = getDateWindow({
@@ -1593,10 +1617,13 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         });
 
+      const effectiveSortBy =
+        params.sortBy === 'clinic_name' && !clinicColumnReady ? 'record_date' : params.sortBy;
+
       // If clinic filter is active, evaluate clinic resolution cleanly while keeping deterministic pagination
       if (params.clinics && params.clinics.length > 0) {
         const selectedClinicSet = new Set(params.clinics);
-        const query = buildFilteredQuery().order(params.sortBy, { ascending: params.sortDir === 'asc' });
+        const query = buildFilteredQuery().order(effectiveSortBy, { ascending: params.sortDir === 'asc' });
         const { data, error } = await query;
         if (error) {
           return { rows: [], totalCount: 0, error: error.message };
@@ -1611,7 +1638,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       const query = buildFilteredQuery()
-        .order(params.sortBy, { ascending: params.sortDir === 'asc' })
+        .order(effectiveSortBy, { ascending: params.sortDir === 'asc' })
         .range(from, to);
 
       const { data, count, error } = await query;
@@ -1624,7 +1651,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         totalCount: count || 0,
       };
     },
-    [activeCartNgoMap, resolveRecordClinic]
+    [activeCartNgoMap, resolveRecordClinic, clinicColumnReady]
   );
 
   // ==========================================
@@ -1766,6 +1793,13 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .single();
 
     if (error && isMissingTableOrColumnError(error)) {
+      setClinicColumnReady(false);
+      if (cleanClinic) {
+        const msg =
+          'Database column cart_due_records.clinic_name is missing in Supabase. Run the updated Cart Due SQL Migration under Dues Dashboard → Settings & SQL first so Clinic Name is saved.';
+        setSyncError(msg);
+        return { success: false, error: msg };
+      }
       const { clinic_name: _omit, ...fallbackPayload } = payload;
       void _omit;
       const retryRes = await supabase
@@ -1844,6 +1878,13 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .single();
 
     if (error && isMissingTableOrColumnError(error)) {
+      setClinicColumnReady(false);
+      if (dbPatch.clinic_name) {
+        const msg =
+          'Database column cart_due_records.clinic_name is missing in Supabase. Run the updated Cart Due SQL Migration under Dues Dashboard → Settings & SQL first so Clinic Name is saved.';
+        setSyncError(msg);
+        return { success: false, error: msg };
+      }
       const { clinic_name: _omit, ...fallbackPatch } = dbPatch;
       void _omit;
       const retryRes = await supabase
@@ -2837,16 +2878,27 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         batchData = extData as CartDueImportBatch;
       }
 
-      // Insert records in chunks of 200 (with graceful clinic_name column fallback if DB upgrade pending)
+      // Insert records in chunks of 200; require clinic_name column when any imported row specifies a Clinic Name
       const insertedRecords: CartDueRecord[] = [];
       for (let i = 0; i < preparedInserts.length; i += 200) {
         const chunk = preparedInserts.slice(i, i + 200);
+        const chunkHasClinic = chunk.some(r => Boolean(r.clinic_name && r.clinic_name.trim()));
         let { data: chunkData, error: chunkErr } = await supabase
           .from('cart_due_records')
           .insert(chunk)
           .select();
 
         if (chunkErr && isMissingTableOrColumnError(chunkErr)) {
+          setClinicColumnReady(false);
+          if (chunkHasClinic) {
+            await supabase.from('cart_due_records').delete().eq('import_batch_id', batchId);
+            await supabase.from('cart_due_import_batches').delete().eq('id', batchId);
+            return {
+              success: false,
+              error:
+                'Database column cart_due_records.clinic_name is missing in Supabase. Run the updated Cart Due SQL Migration under Dues Dashboard → Settings & SQL before importing so Clinic Name is saved with every record.',
+            };
+          }
           const strippedChunk = chunk.map(({ clinic_name: _omit, ...rest }) => {
             void _omit;
             return rest;
@@ -2877,6 +2929,14 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
           .update(item.data)
           .eq('id', item.id);
         if (updErr) {
+          if (isMissingTableOrColumnError(updErr) && item.data.clinic_name) {
+            setClinicColumnReady(false);
+            return {
+              success: false,
+              error:
+                'Database column cart_due_records.clinic_name is missing in Supabase. Run the updated Cart Due SQL Migration under Dues Dashboard → Settings & SQL before updating Clinic Name.',
+            };
+          }
           return { success: false, error: `Failed to update duplicate record: ${updErr.message}` };
         }
       }
@@ -3034,6 +3094,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         cartNgos,
         clinicMappings,
         clinicMappingsReady,
+        clinicColumnReady,
         loading,
         syncError,
         isAuthenticatedSession,

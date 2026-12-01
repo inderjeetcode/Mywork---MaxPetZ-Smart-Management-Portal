@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ClientAdvanceTransaction } from '../../types';
 import { useDues } from '../../context/DuesContext';
+import { useCartDue } from '../../context/CartDueContext';
 import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { normalizeClientIdKey } from '../../services/globalAdvanceEngine';
 import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
@@ -28,6 +29,7 @@ interface ClientRecord {
 
 export const ClientManagementView: React.FC = () => {
   const { filteredInvoices } = useDues();
+  const { clientSummaries: cartClientSummaries } = useCartDue();
   const { clientSummaries: globalClientSummaries } = useGlobalAdvance();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
@@ -46,6 +48,22 @@ export const ClientManagementView: React.FC = () => {
     });
     return map;
   }, [globalClientSummaries]);
+
+  const cartClinicsByNormId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    cartClientSummaries.forEach(cs => {
+      const norm = normalizeClientIdKey(cs.client_id);
+      if (!norm) return;
+      const list = (cs.clinics || cs.clinic_name.split(',').map(s => s.trim())).filter(
+        cl => cl && cl !== 'Unassigned Clinic'
+      );
+      if (list.length > 0) {
+        const prev = map.get(norm) || [];
+        map.set(norm, Array.from(new Set([...prev, ...list])));
+      }
+    });
+    return map;
+  }, [cartClientSummaries]);
 
   // Group invoices by client
   const clientsList = useMemo(() => {
@@ -213,8 +231,17 @@ export const ClientManagementView: React.FC = () => {
                           {c.client_type}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-500 max-w-xs truncate">
-                        {c.clinics.join(', ')}
+                      <td className="py-2.5 px-3 text-slate-500 max-w-xs">
+                        <div className="truncate">{c.clinics.join(', ')}</div>
+                        {c.client_id && (() => {
+                          const cartClinics = cartClinicsByNormId.get(normalizeClientIdKey(c.client_id));
+                          if (!cartClinics || cartClinics.length === 0) return null;
+                          return (
+                            <div className="text-[10px] text-sky-600 dark:text-sky-400 truncate mt-0.5">
+                              Cart Due: {cartClinics.join(', ')}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">{c.total_invoices}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-red-600 dark:text-red-400">
@@ -286,6 +313,18 @@ export const ClientManagementView: React.FC = () => {
                   <span>Total Invoices: <strong className="font-mono">{selectedClientBills.length}</strong></span>
                   <span aria-hidden="true">·</span>
                   <span>Invoice Outstanding: <strong className="font-mono text-red-600">{formatINR(selectedClient.total_outstanding)}</strong></span>
+                  {selectedClient.client_id && (() => {
+                    const cartClinics = cartClinicsByNormId.get(normalizeClientIdKey(selectedClient.client_id));
+                    if (!cartClinics || cartClinics.length === 0) return null;
+                    return (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-sky-600 dark:text-sky-400">
+                          Cart Due Clinic(s): <strong>{cartClinics.join(', ')}</strong>
+                        </span>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
               <button

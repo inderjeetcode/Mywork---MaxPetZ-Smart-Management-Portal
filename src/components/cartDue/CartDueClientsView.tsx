@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   CreditCard,
   Wallet,
+  Download,
 } from 'lucide-react';
 import { useCartDue } from '../../context/CartDueContext';
 import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
@@ -21,7 +22,7 @@ import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
 import { ClientGlobalFinancialProfile } from '../shared/ClientGlobalFinancialProfile';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { AddFollowupModal } from './AddFollowupModal';
-import { formatCurrency, formatDate } from '../../utils/formatters';
+import { formatCurrency, formatDate, exportToExcel } from '../../utils/formatters';
 
 const getRecordClientKey = (r: { id: string; client_id?: string | null }) => {
   const cleanId = (r.client_id || '').trim();
@@ -191,8 +192,11 @@ export const CartDueClientsView: React.FC = () => {
         if (clientTypeFilter === 'unclassified' && c.client_type !== 'UNCLASSIFIED') return false;
       }
 
-      if (clinicFilter !== 'ALL' && c.clinic_name !== clinicFilter) {
-        return false;
+      if (clinicFilter !== 'ALL') {
+        const clientClinics = c.clinics || c.clinic_name.split(',').map(s => s.trim()).filter(Boolean);
+        if (!clientClinics.includes(clinicFilter)) {
+          return false;
+        }
       }
 
       if (providerFilter !== 'ALL' && !c.providers.includes(providerFilter)) {
@@ -361,6 +365,35 @@ export const CartDueClientsView: React.FC = () => {
               ))}
             </div>
 
+            {filteredClients.length > 0 && (
+              <button
+                onClick={() =>
+                  exportToExcel(
+                    filteredClients.map(c => ({
+                      'Client ID': c.client_id || '(Missing ID)',
+                      'Client Name': c.client_name,
+                      Category: c.client_type,
+                      'NGO Name': c.ngo_name || '',
+                      'Clinic Name': c.clinic_name,
+                      Providers: c.providers.join(', '),
+                      Records: c.record_count,
+                      'Original Due': c.total_original_due,
+                      Collections: c.total_collections_received,
+                      'Remaining Cart Due': c.remaining_due,
+                      'Follow-up Status': c.followup_status || 'None',
+                      'Client Status': c.client_status,
+                    })),
+                    `Cart_Due_Clients_${new Date().toISOString().split('T')[0]}`,
+                    'Cart Due Clients'
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Clients</span>
+              </button>
+            )}
+
             <button
               onClick={() => openAddRecordModal()}
               className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors"
@@ -457,7 +490,7 @@ export const CartDueClientsView: React.FC = () => {
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
                   <th className="py-2.5 px-3">Client ID</th>
                   <th className="py-2.5 px-3">Client &amp; Category</th>
-                  <th className="py-2.5 px-3">Verified Clinic</th>
+                  <th className="py-2.5 px-3">Clinic Name</th>
                   <th className="py-2.5 px-3">Providers</th>
                   <th className="py-2.5 px-3 text-right">Records</th>
                   <th className="py-2.5 px-3 text-right">Original Due</th>
@@ -1143,11 +1176,11 @@ export const CartDueClientsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Verified Clinic (Optional)
+                    Clinic Name
                   </label>
                   <input
                     type="text"
-                    placeholder="Leave blank if unassigned"
+                    placeholder="e.g. MaxPetZ South Delhi"
                     value={recForm.clinic_name}
                     onChange={e => setRecForm(prev => ({ ...prev, clinic_name: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"

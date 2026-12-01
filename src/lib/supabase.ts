@@ -62,6 +62,7 @@ export interface DetailedConnectionTest {
   databaseConnected: boolean; // True ONLY if real DB tables respond successfully
   cartDueConnected: boolean; // True if all 11 cart_due_* tables exist and respond
   cartDueRpcReady: boolean; // True if upgraded atomic financial RPCs & columns are installed
+  cartDueClinicColumnReady: boolean; // True if cart_due_records.clinic_name exists
   globalAdvanceConnected: boolean; // True if all 3 client_advance_* tables exist and respond
   globalAdvanceRpcReady: boolean; // True if global_preview_client_advance RPC is installed
   tablesFound: Record<string, boolean>;
@@ -117,6 +118,7 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
     databaseConnected: false,
     cartDueConnected: false,
     cartDueRpcReady: false,
+    cartDueClinicColumnReady: false,
     globalAdvanceConnected: false,
     globalAdvanceRpcReady: false,
     tablesFound: {
@@ -243,6 +245,11 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
         .select('id,ngo_count')
         .limit(1);
 
+      const { error: recClinicErr } = await supabase
+        .from('cart_due_records')
+        .select('id,clinic_name')
+        .limit(1);
+
       // Probe RPC existence with an invalid/non-existent UUID; if RPC exists, it returns "Authentication required" or "Cart Due record not found", NOT PGRST202
       const { error: rpcErr } = await supabase.rpc('cart_due_record_payment', {
         p_record_id: '00000000-0000-0000-0000-000000000000',
@@ -251,7 +258,8 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       });
 
       const rpcMissing = rpcErr?.code === 'PGRST202' || rpcErr?.message?.toLowerCase().includes('could not find the function');
-      result.cartDueRpcReady = !colErr && !batchColErr && !rpcMissing;
+      result.cartDueClinicColumnReady = !recClinicErr;
+      result.cartDueRpcReady = !colErr && !batchColErr && !recClinicErr && !rpcMissing;
 
       if (result.globalAdvanceConnected) {
         const { error: allocColErr } = await supabase
@@ -325,6 +333,7 @@ export async function verifyCartDuePersistence(): Promise<CartDuePersistenceVeri
     client_type: 'NORMAL',
     ngo_name: null,
     provider_name: '__VERIFY_PROVIDER__',
+    clinic_name: '__VERIFY_CLINIC__',
     record_date: new Date().toISOString().split('T')[0],
     original_amount: 1234.5,
     paid_amount: 0,

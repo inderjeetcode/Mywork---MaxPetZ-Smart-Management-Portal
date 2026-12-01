@@ -264,6 +264,7 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-3">Client ID</th>
                   <th className="py-2.5 px-3">Client Name</th>
+                  <th className="py-2.5 px-3">Clinic Name</th>
                   <th className="py-2.5 px-3">Payment Method</th>
                   <th className="py-2.5 px-3">Reference / Txn ID</th>
                   <th className="py-2.5 px-3">Notes</th>
@@ -292,6 +293,12 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
                           </span>
                         ) : null}
                       </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-sky-700 dark:text-sky-300 font-medium">
+                      {(() => {
+                        const linkedRec = records.find(r => r.id === p.record_id);
+                        return linkedRec?.resolved_clinic_name || linkedRec?.clinic_name || 'Unassigned Clinic';
+                      })()}
                     </td>
                     <td className="py-2.5 px-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">

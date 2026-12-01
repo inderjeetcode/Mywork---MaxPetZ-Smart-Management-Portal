@@ -420,6 +420,7 @@ CREATE TABLE IF NOT EXISTS public.cart_due_records (
     client_type TEXT NOT NULL DEFAULT 'NORMAL' CHECK (client_type IN ('NGO', 'NORMAL', 'UNCLASSIFIED')),
     ngo_name TEXT,
     provider_name TEXT NOT NULL,
+    clinic_name TEXT,
     record_date DATE NOT NULL,
     original_amount NUMERIC(14, 2) NOT NULL DEFAULT 0.00, -- Mapped from Extension
     paid_amount NUMERIC(14, 2) NOT NULL DEFAULT 0.00,

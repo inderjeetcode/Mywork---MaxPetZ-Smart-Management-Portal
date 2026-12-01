@@ -7,6 +7,7 @@ export const CART_DUE_TEMPLATE_COLUMNS = [
   'Clientid',
   'Client',
   'User',
+  'Clinic Name',
   'Invoice Amount',
   'Advance Amount',
   'Advance Date',
@@ -138,8 +139,8 @@ export function parseCurrencyAmount(value: unknown): number {
 
 /**
  * Normalizes raw row data into CartDueRecord + optional StagedImportAdvanceRow.
- * Supports the exact 9-column Cart Due template:
- * Date | Clientid | Client | User | Invoice Amount | Advance Amount | Advance Date | Advance Reference | Advance Notes
+ * Supports the exact 10-column Cart Due template:
+ * Date | Clientid | Client | User | Clinic Name | Invoice Amount | Advance Amount | Advance Date | Advance Reference | Advance Notes
  */
 export function normalizeCartDueRow(
   row: Record<string, unknown>,
@@ -160,11 +161,11 @@ export function normalizeCartDueRow(
   const clientIdKey = findKey(['clientid', 'client id', 'client_id', 'custid', 'id']);
   const clientKey = findKey(['client', 'clientname', 'client_name', 'patient', 'owner']);
   const userKey = findKey(['user', 'username', 'user_name', 'provider', 'providername', 'provider_name', 'doctor', 'vet', 'staff']);
+  const clinicKey = findKey(['clinicname', 'clinic_name', 'clinic', 'branch', 'hospital', 'center', 'centre']);
   const amountKey = findKey(['invoiceamount', 'invoice_amount', 'extension', 'outstanding', 'dueamount', 'amount', 'cartdue', 'balance', 'ext']);
 
-  // Legacy optional columns (only mapped if present in historical files; excluded from new 9-column template)
+  // Legacy optional columns (only mapped if present in historical files)
   const srNoKey = findKey(['srno', 'sr.no', 'sr_no', 'sno', 's.no', 'serialno']);
-  const clinicKey = findKey(['clinic', 'clinicname', 'clinic_name', 'branch', 'hospital', 'center', 'centre']);
 
   const advAmountKey = findKey(['advanceamount', 'advance', 'advamount', 'prepaidamount', 'advancereceived', 'advancecredit']);
   const advDateKey = findKey(['advancedate', 'advdate', 'advancereceiveddate']);
@@ -185,7 +186,10 @@ export function normalizeCartDueRow(
   const clientId = clientIdKey && row[clientIdKey] !== undefined ? preserveTrimmedClientId(String(row[clientIdKey])) : '';
   const providerName = userKey && row[userKey] && String(row[userKey]).trim() ? String(row[userKey]).trim() : 'General User';
   const rawClinicName = clinicKey && row[clinicKey] !== undefined ? String(row[clinicKey]).trim() : '';
-  const clinicName = rawClinicName.length > 0 ? rawClinicName : null;
+  if (!rawClinicName) {
+    return { error: `Row ${index + 1}: Missing mandatory Clinic Name for Client "${clientName}"` };
+  }
+  const clinicName = rawClinicName;
 
   const rawInvoiceAmount = amountKey ? row[amountKey] : 0;
   const parsedInvoiceAmt = parseStrictCurrencyAmount(rawInvoiceAmount);
@@ -272,6 +276,25 @@ export function parseCartDueArrayBuffer(
   const firstSheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[firstSheetName];
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
+  if (!isCsv) {
+    const formattedRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '', raw: false });
+    rawRows.forEach((row, idx) => {
+      const fmtRow = formattedRows[idx];
+      if (!fmtRow) return;
+      for (const k of Object.keys(row)) {
+        const cleanK = k.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (
+          ['clientid', 'client_id', 'custid', 'id', 'advancereference', 'advanceref', 'advreference', 'advref'].includes(
+            cleanK
+          )
+        ) {
+          if (typeof row[k] === 'number' && fmtRow[k] !== undefined && String(fmtRow[k]).trim() !== '') {
+            row[k] = String(fmtRow[k]);
+          }
+        }
+      }
+    });
+  }
 
   const headerRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '' });
   const headerList = Array.isArray(headerRows[0])
@@ -289,17 +312,19 @@ export function parseCartDueArrayBuffer(
     const cleanCols = new Set(detectedColumns.map(c => c.toLowerCase().replace(/[^a-z0-9]/g, '')));
     const hasDate = ['date', 'recorddate', 'record_date', 'invoicedate'].some(k => cleanCols.has(k.replace(/[^a-z0-9]/g, '')));
     const hasClient = ['client', 'clientname', 'client_name', 'patient', 'owner'].some(k => cleanCols.has(k.replace(/[^a-z0-9]/g, '')));
+    const hasClinic = ['clinicname', 'clinic_name', 'clinic', 'branch', 'hospital', 'center', 'centre'].some(k => cleanCols.has(k.replace(/[^a-z0-9]/g, '')));
     const hasAmount = ['invoiceamount', 'invoice_amount', 'extension', 'outstanding', 'dueamount', 'amount', 'cartdue', 'balance', 'ext'].some(k => cleanCols.has(k.replace(/[^a-z0-9]/g, '')));
 
-    if (!hasDate || !hasClient || !hasAmount) {
+    if (!hasDate || !hasClient || !hasClinic || !hasAmount) {
       const missing: string[] = [];
       if (!hasDate) missing.push('Date');
       if (!hasClient) missing.push('Client');
+      if (!hasClinic) missing.push('Clinic Name');
       if (!hasAmount) missing.push('Invoice Amount');
       invalidRows.push({
         rowIndex: 1,
         raw: Object.fromEntries(detectedColumns.map((col, i) => [`col_${i + 1}`, col])),
-        error: `Missing required header column(s): ${missing.join(', ')}. Expected exact 9 columns: ${CART_DUE_TEMPLATE_COLUMNS.join(', ')}.`,
+        error: `Missing required header column(s): ${missing.join(', ')}. Expected exact 10 columns: ${CART_DUE_TEMPLATE_COLUMNS.join(', ')}.`,
       });
       return {
         fileName,
@@ -396,8 +421,8 @@ export function checkCartDueDuplicates(
 }
 
 /**
- * Builds the Cart Due Excel workbook with ONLY the exact 9 columns in exact order:
- * Date | Clientid | Client | User | Invoice Amount | Advance Amount | Advance Date | Advance Reference | Advance Notes
+ * Builds the Cart Due Excel workbook with ONLY the exact 10 columns in exact order:
+ * Date | Clientid | Client | User | Clinic Name | Invoice Amount | Advance Amount | Advance Date | Advance Reference | Advance Notes
  */
 export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
   const sampleData: Record<(typeof CART_DUE_TEMPLATE_COLUMNS)[number], string | number>[] = [
@@ -406,6 +431,7 @@ export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
       Clientid: '001082',
       Client: 'Aarav Mehta (Pet: Leo)',
       User: 'Dr. Rohan Sharma',
+      'Clinic Name': 'MaxPetZ South Delhi',
       'Invoice Amount': 18500,
       'Advance Amount': 0,
       'Advance Date': '',
@@ -417,6 +443,7 @@ export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
       Clientid: '001095',
       Client: 'Sunita Krishnan (Pet: Bella)',
       User: 'Dr. Vikram Singh',
+      'Clinic Name': 'MaxPetZ Gurugram',
       'Invoice Amount': 34200,
       'Advance Amount': 5000,
       'Advance Date': '2026-10-18',
@@ -428,6 +455,7 @@ export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
       Clientid: '001103',
       Client: 'Kunal Singhal (Pet: Rocky)',
       User: 'Dr. Ananya Roy',
+      'Clinic Name': 'MaxPetZ Noida',
       'Invoice Amount': 9400,
       'Advance Amount': 0,
       'Advance Date': '',
@@ -456,6 +484,7 @@ export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
     { wch: 14 }, // Clientid
     { wch: 28 }, // Client
     { wch: 20 }, // User
+    { wch: 22 }, // Clinic Name
     { wch: 16 }, // Invoice Amount
     { wch: 16 }, // Advance Amount
     { wch: 14 }, // Advance Date
@@ -469,7 +498,7 @@ export function buildCartDueTemplateWorkbook(): XLSX.WorkBook {
 }
 
 /**
- * Generates and triggers download of the exact 9-column Cart Due Excel template
+ * Generates and triggers download of the exact 10-column Cart Due Excel template
  */
 export function downloadCartDueAutoFormatTemplate(): void {
   const workbook = buildCartDueTemplateWorkbook();
@@ -487,7 +516,7 @@ export function exportCartDueRecordsToExcel(records: CartDueRecord[], fileName =
     'Category': r.client_type || 'NORMAL',
     'NGO Name': r.ngo_name || '',
     'Provider': r.provider_name,
-    'Clinic': r.resolved_clinic_name || r.clinic_name || 'Unassigned Clinic',
+    'Clinic Name': r.resolved_clinic_name || r.clinic_name || 'Unassigned Clinic',
     'Date': r.record_date,
     'Original Cart Due (Extension)': r.original_amount,
     'Paid Amount': r.paid_amount,

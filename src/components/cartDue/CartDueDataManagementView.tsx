@@ -35,6 +35,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
     records,
     importBatches,
     importErrors,
+    clinicColumnReady,
     commitImport,
     deleteBatch,
     deleteSelectedRecords,
@@ -110,6 +111,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
           recordsToUpdate.push({
             id: d.existingId,
             data: {
+              clinic_name: d.record.clinic_name,
               original_amount: d.newAmount,
               remaining_amount: nextRemaining,
               status: nextStatus,
@@ -231,7 +233,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             <span>{headingTitle}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Import 9-column <strong className="font-mono">cart_due_auto_format.xlsx</strong> files, audit import batches, and manage Cart Due ledger records
+            Import 10-column <strong className="font-mono">cart_due_auto_format.xlsx</strong> files, audit import batches, and manage Cart Due ledger records
           </p>
         </div>
 
@@ -254,6 +256,17 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
           )}
         </div>
       </div>
+
+      {!clinicColumnReady && (
+        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <span className="font-bold">Supabase Schema Upgrade Required for Clinic Name: </span>
+            The <span className="font-mono">cart_due_records.clinic_name</span> column is not installed in Supabase yet. Run the updated Cart Due SQL Migration under{' '}
+            <strong>Dues Dashboard &rarr; Settings &amp; SQL</strong> before committing imports so every record saves its Clinic Name.
+          </div>
+        </div>
+      )}
 
       {/* Notifications */}
       {importSuccessMsg && (
@@ -290,7 +303,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             Upload cart due auto format.xlsx or CSV
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl mx-auto mt-1">
-            Exact 9 columns: <strong className="font-mono">Date</strong>, <strong className="font-mono">Clientid</strong> (TEXT), <strong className="font-mono">Client</strong>, <strong className="font-mono">User</strong>, <strong className="font-mono">Invoice Amount</strong>, plus optional <strong className="font-mono">Advance Amount</strong>, <strong className="font-mono">Advance Date</strong>, <strong className="font-mono">Advance Reference</strong>, <strong className="font-mono">Advance Notes</strong>
+            Exact 10 columns: <strong className="font-mono">Date</strong>, <strong className="font-mono">Clientid</strong> (TEXT), <strong className="font-mono">Client</strong>, <strong className="font-mono">User</strong>, <strong className="font-mono">Clinic Name</strong> (Required), <strong className="font-mono">Invoice Amount</strong>, plus optional <strong className="font-mono">Advance Amount</strong>, <strong className="font-mono">Advance Date</strong>, <strong className="font-mono">Advance Reference</strong>, <strong className="font-mono">Advance Notes</strong>
           </p>
         </div>
 
@@ -346,7 +359,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
                 {duplicateCheckResult.duplicates.map((dup, idx) => (
                   <div key={idx} className="py-1.5 flex items-center justify-between">
                     <div>
-                      <span className="font-semibold">{dup.record.client_name}</span> ({dup.record.client_id}) · {dup.record.provider_name}
+                      <span className="font-semibold">{dup.record.client_name}</span> ({dup.record.client_id || 'Missing ID'}) · {dup.record.provider_name} · <span className="text-sky-700 dark:text-sky-300 font-medium">{dup.record.clinic_name}</span>
                       <span className="text-[10px] block text-slate-500">
                         Current: {formatCurrency(dup.currentRemaining)} → New: {formatCurrency(dup.newAmount)}
                       </span>
@@ -387,6 +400,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
                       <th className="py-1.5 px-2.5">Clientid</th>
                       <th className="py-1.5 px-2.5">Client</th>
                       <th className="py-1.5 px-2.5">User</th>
+                      <th className="py-1.5 px-2.5">Clinic Name</th>
                       <th className="py-1.5 px-2.5 text-right">Invoice Amount</th>
                     </tr>
                   </thead>
@@ -399,6 +413,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
                         </td>
                         <td className="py-1.5 px-2.5 font-medium">{row.client_name}</td>
                         <td className="py-1.5 px-2.5 text-slate-600 dark:text-slate-400">{row.provider_name}</td>
+                        <td className="py-1.5 px-2.5 font-medium text-sky-700 dark:text-sky-300">{row.clinic_name}</td>
                         <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-semibold">
                           {formatCurrency(row.original_amount)}
                         </td>
@@ -685,6 +700,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
                   <th className="py-2 px-3">Client ID</th>
                   <th className="py-2 px-3">Client</th>
                   <th className="py-2 px-3">Provider</th>
+                  <th className="py-2 px-3">Clinic Name</th>
                   <th className="py-2 px-3 text-right">Remaining</th>
                   <th className="py-2 px-3 text-center">Status</th>
                 </tr>
@@ -710,6 +726,9 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
                       {r.client_name}
                     </td>
                     <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{r.provider_name}</td>
+                    <td className="py-2 px-3 text-sky-700 dark:text-sky-300 font-medium">
+                      {r.resolved_clinic_name || r.clinic_name || 'Unassigned Clinic'}
+                    </td>
                     <td className="py-2 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
                       {formatCurrency(r.remaining_amount)}
                     </td>

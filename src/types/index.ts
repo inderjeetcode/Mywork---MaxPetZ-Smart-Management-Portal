@@ -405,6 +405,7 @@ export interface CartDueClientSummary {
   client_type: CartDueClientCategory;
   ngo_name?: string | null;
   clinic_name: string;
+  clinics?: string[];
   clinic_source: CartDueClinicSource;
   total_original_due: number;
   total_paid: number;

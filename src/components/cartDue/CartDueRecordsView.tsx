@@ -110,7 +110,7 @@ export const CartDueRecordsView: React.FC = () => {
       setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortBy(field);
-      setSortDir(field === 'client_name' || field === 'provider_name' ? 'asc' : 'desc');
+      setSortDir(field === 'client_name' || field === 'provider_name' || field === 'clinic_name' ? 'asc' : 'desc');
     }
   };
 
@@ -210,7 +210,7 @@ export const CartDueRecordsView: React.FC = () => {
       'Category',
       'NGO Name',
       'Provider',
-      'Verified Clinic',
+      'Clinic Name',
       'Clinic Source',
       'Original Amount',
       'Paid Amount',
@@ -366,7 +366,14 @@ export const CartDueRecordsView: React.FC = () => {
                       Provider <ArrowUpDown className="w-3 h-3" />
                     </span>
                   </th>
-                  <th className="py-2.5 px-3">Clinic</th>
+                  <th
+                    onClick={() => toggleSort('clinic_name')}
+                    className="py-2.5 px-3 cursor-pointer hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      Clinic Name <ArrowUpDown className="w-3 h-3" />
+                    </span>
+                  </th>
                   <th
                     onClick={() => toggleSort('original_amount')}
                     className="py-2.5 px-3 text-right cursor-pointer hover:text-slate-800 dark:hover:text-slate-200"
@@ -735,10 +742,10 @@ export const CartDueRecordsView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1">Verified Clinic (Optional)</label>
+                  <label className="block text-[11px] font-semibold mb-1">Clinic Name</label>
                   <input
                     type="text"
-                    placeholder="Leave blank if unassigned"
+                    placeholder="e.g. MaxPetZ South Delhi"
                     value={recForm.clinic_name}
                     onChange={e => setRecForm(prev => ({ ...prev, clinic_name: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"

@@ -173,8 +173,18 @@ export const DatabaseMigrationView: React.FC = () => {
           <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200 flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
             <div>
-              <strong className="font-semibold">Cart Due Atomic Financial RPC Upgrade Available:</strong>{' '}
-              All 11 Cart Due tables exist, but the latest transactional RPCs (`cart_due_record_payment`, `cart_due_add_advance_credit`, `cart_due_allocate_advance_credit`) and `idempotency_key` columns have not been applied yet. Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
+              <strong className="font-semibold">Cart Due Schema &amp; Financial RPC Upgrade Required:</strong>{' '}
+              All 11 Cart Due tables exist, but{' '}
+              {!testResult.cartDueClinicColumnReady ? (
+                <>
+                  the <span className="font-mono">cart_due_records.clinic_name</span> column and/or latest transactional RPCs have not been applied yet.
+                </>
+              ) : (
+                <>
+                  the latest transactional RPCs (<span className="font-mono">cart_due_record_payment</span>, <span className="font-mono">cart_due_add_advance_credit</span>, <span className="font-mono">cart_due_allocate_advance_credit</span>) and <span className="font-mono">idempotency_key</span> columns have not been applied yet.
+                </>
+              )}{' '}
+              Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
             </div>
           </div>
         )}

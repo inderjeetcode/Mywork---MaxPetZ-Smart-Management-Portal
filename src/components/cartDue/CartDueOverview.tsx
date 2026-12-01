@@ -269,6 +269,7 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
                   <th className="py-2.5 px-3">Client ID</th>
                   <th className="py-2.5 px-3">Client Name</th>
                   <th className="py-2.5 px-3">Provider</th>
+                  <th className="py-2.5 px-3">Clinic Name</th>
                   <th className="py-2.5 px-3">Record Date</th>
                   <th className="py-2.5 px-3 text-right">Original Due (Ext)</th>
                   <th className="py-2.5 px-3 text-right">Paid</th>
@@ -310,6 +311,9 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">
                       {r.provider_name}
+                    </td>
+                    <td className="py-2.5 px-3 text-sky-700 dark:text-sky-300 font-medium">
+                      {r.resolved_clinic_name || r.clinic_name || 'Unassigned Clinic'}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-500 text-[11px]">
                       {formatDate(r.record_date)}
