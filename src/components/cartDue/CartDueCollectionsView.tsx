@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { 
   TrendingUp, 
   Wallet, 
@@ -19,6 +19,7 @@ export const CartDueCollectionsView: React.FC = () => {
   const {
     payments,
     advanceCredits,
+    advanceAllocations,
     records,
     totalCollectionReceived,
     availableAdvanceCredit,
@@ -37,6 +38,8 @@ export const CartDueCollectionsView: React.FC = () => {
   const [advMethod, setAdvMethod] = useState<CartDuePaymentMethod>('UPI');
   const [advNotes, setAdvNotes] = useState('');
   const [advLoading, setAdvLoading] = useState(false);
+  const [advError, setAdvError] = useState<string | null>(null);
+  const advIdemKeyRef = useRef<string>(crypto.randomUUID());
 
   // Allocation Form State
   const [selectedCreditId, setSelectedCreditId] = useState('');
@@ -44,6 +47,7 @@ export const CartDueCollectionsView: React.FC = () => {
   const [allocAmount, setAllocAmount] = useState('');
   const [allocLoading, setAllocLoading] = useState(false);
   const [allocError, setAllocError] = useState<string | null>(null);
+  const allocIdemKeyRef = useRef<string>(crypto.randomUUID());
 
   const [paymentCategoryFilter, setPaymentCategoryFilter] = useState<'all' | 'ngo' | 'normal' | 'unclassified'>('all');
 
@@ -61,12 +65,30 @@ export const CartDueCollectionsView: React.FC = () => {
 
   const handleCreateDirectAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAdvError(null);
     const amount = parseFloat(advAmount) || 0;
-    if (amount <= 0 || !advClientId.trim() || !advClientName.trim()) return;
+    if (amount <= 0 || !advClientId.trim() || !advClientName.trim()) {
+      setAdvError('Client ID, Client Name, and a positive advance amount are required.');
+      return;
+    }
 
     setAdvLoading(true);
-    await addAdvanceCredit(advClientId.trim(), advClientName.trim(), amount, advMethod, advNotes.trim());
+    const res = await addAdvanceCredit(
+      advClientId.trim(),
+      advClientName.trim(),
+      amount,
+      advMethod,
+      advNotes.trim(),
+      advIdemKeyRef.current
+    );
     setAdvLoading(false);
+
+    if (!res.success) {
+      setAdvError(res.error || 'Failed to deposit advance credit.');
+      return;
+    }
+
+    advIdemKeyRef.current = crypto.randomUUID();
     setDirectAdvanceModalOpen(false);
     setAdvClientId('');
     setAdvClientName('');
@@ -84,7 +106,13 @@ export const CartDueCollectionsView: React.FC = () => {
     }
 
     setAllocLoading(true);
-    const res = await allocateAdvanceCredit(selectedCreditId, selectedRecordId, amount);
+    const res = await allocateAdvanceCredit(
+      selectedCreditId,
+      selectedRecordId,
+      amount,
+      undefined,
+      allocIdemKeyRef.current
+    );
     setAllocLoading(false);
 
     if (!res.success) {
@@ -92,6 +120,7 @@ export const CartDueCollectionsView: React.FC = () => {
       return;
     }
 
+    allocIdemKeyRef.current = crypto.randomUUID();
     setAllocationModalOpen(false);
     setSelectedCreditId('');
     setSelectedRecordId('');
@@ -105,7 +134,7 @@ export const CartDueCollectionsView: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <span>Cart Due Collections & Advance Credit Ledger</span>
+            <span>Cart Due Collections &amp; Advance Credit Ledger</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Real-time transaction history for recorded cart payments, excess receipts, and advance credit allocations
@@ -114,7 +143,11 @@ export const CartDueCollectionsView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setDirectAdvanceModalOpen(true)}
+            onClick={() => {
+              setAdvError(null);
+              advIdemKeyRef.current = crypto.randomUUID();
+              setDirectAdvanceModalOpen(true);
+            }}
             className="px-3 py-2 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
           >
             <Wallet className="w-3.5 h-3.5" />
@@ -122,7 +155,11 @@ export const CartDueCollectionsView: React.FC = () => {
           </button>
           {availableAdvanceCredit > 0 && openDueRecords.length > 0 && (
             <button
-              onClick={() => setAllocationModalOpen(true)}
+              onClick={() => {
+                setAllocError(null);
+                allocIdemKeyRef.current = crypto.randomUUID();
+                setAllocationModalOpen(true);
+              }}
               className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
             >
               <ArrowRight className="w-3.5 h-3.5" />
@@ -332,6 +369,59 @@ export const CartDueCollectionsView: React.FC = () => {
         )}
       </div>
 
+      {/* Advance Credit Allocations Audit Log */}
+      {advanceAllocations.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Advance Credit Allocations Audit Log ({advanceAllocations.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Manual allocations transferring existing advance credits onto open Cart Due records
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
+                  <th className="py-2.5 px-3">Date</th>
+                  <th className="py-2.5 px-3">Client ID</th>
+                  <th className="py-2.5 px-3">Target Cart Record</th>
+                  <th className="py-2.5 px-3">Notes</th>
+                  <th className="py-2.5 px-3 text-right">Allocated Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {advanceAllocations.map(al => {
+                  const target = records.find(r => r.id === al.record_id);
+                  return (
+                    <tr key={al.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 font-mono text-slate-500 text-[11px]">
+                        {formatDate(al.allocated_date)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 dark:text-slate-200">
+                        {al.client_id}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">
+                        {target ? `${target.client_name} (${target.provider_name})` : al.record_id}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500 italic max-w-xs truncate">
+                        {al.notes || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-600 dark:text-purple-400">
+                        {formatCurrency(al.allocated_amount)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Direct Advance Deposit Modal */}
       {directAdvanceModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -348,6 +438,13 @@ export const CartDueCollectionsView: React.FC = () => {
                 ✕
               </button>
             </div>
+
+            {advError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-1.5 border border-rose-200 dark:border-rose-800">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{advError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleCreateDirectAdvance} className="space-y-3 text-xs">
               <div>

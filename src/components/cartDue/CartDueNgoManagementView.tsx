@@ -47,6 +47,7 @@ export const CartDueNgoManagementView: React.FC = () => {
   const [selectedNgoForLedger, setSelectedNgoForLedger] = useState<CartDueNGO | null>(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [copySuccessMsg, setCopySuccessMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [deleteConfirmNgo, setDeleteConfirmNgo] = useState<CartDueNGO | null>(null);
 
   // Form State
@@ -191,8 +192,13 @@ export const CartDueNgoManagementView: React.FC = () => {
   }, [duesNgos, cartNgos]);
 
   const handleCopyFromDuesMaster = async () => {
+    setActionError(null);
     const res = await copyFromDuesNgoMaster(duesNgos);
     setCopyModalOpen(false);
+    if (res.error) {
+      setActionError(res.error);
+      return;
+    }
     setCopySuccessMsg(
       `Successfully copied ${res.importedCount} NGOs from regular Dues Master (${res.skippedCount} skipped as duplicate/invalid).`
     );
@@ -259,6 +265,19 @@ export const CartDueNgoManagementView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Action error banner */}
+      {actionError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)}>
+            <X className="w-4 h-4 text-rose-600" />
+          </button>
+        </div>
+      )}
 
       {/* Success alert message if copy occurred */}
       {copySuccessMsg && (
@@ -476,7 +495,11 @@ export const CartDueNgoManagementView: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <button
-                          onClick={() => toggleCartNgoStatus(ngo.id)}
+                          onClick={async () => {
+                            setActionError(null);
+                            const res = await toggleCartNgoStatus(ngo.id);
+                            if (!res.success) setActionError(res.error || 'Failed to update NGO status.');
+                          }}
                           className={`text-[10px] font-semibold px-2 py-0.5 rounded cursor-pointer transition-colors ${
                             ngo.status === 'ACTIVE'
                               ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
@@ -504,7 +527,11 @@ export const CartDueNgoManagementView: React.FC = () => {
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => toggleCartNgoStatus(ngo.id)}
+                            onClick={async () => {
+                              setActionError(null);
+                              const res = await toggleCartNgoStatus(ngo.id);
+                              if (!res.success) setActionError(res.error || 'Failed to update NGO status.');
+                            }}
                             title={ngo.status === 'ACTIVE' ? 'Deactivate NGO' : 'Activate NGO'}
                             className="p-1 text-slate-400 hover:text-amber-600 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
                           >
@@ -776,8 +803,10 @@ export const CartDueNgoManagementView: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
-                  await deleteCartNgo(deleteConfirmNgo.id);
+                  setActionError(null);
+                  const res = await deleteCartNgo(deleteConfirmNgo.id);
                   setDeleteConfirmNgo(null);
+                  if (!res.success) setActionError(res.error || 'Failed to delete NGO.');
                 }}
                 className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg"
               >

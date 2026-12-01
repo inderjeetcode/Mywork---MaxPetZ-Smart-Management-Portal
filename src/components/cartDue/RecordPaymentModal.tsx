@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { X, CreditCard, AlertCircle, CheckCircle, Wallet, Info } from 'lucide-react';
 import { CartDueRecord, CartDuePaymentMethod } from '../../types';
 import { useCartDue } from '../../context/CartDueContext';
@@ -24,6 +24,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
 
   const parsedAmount = parseFloat(amountStr) || 0;
   const isExcess = parsedAmount > record.remaining_amount;
@@ -55,6 +56,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
         paymentMethod,
         referenceNo: referenceNo.trim() || undefined,
         notes: notes.trim() || undefined,
+        idempotencyKey: idempotencyKeyRef.current,
       });
 
       if (!res.success) {

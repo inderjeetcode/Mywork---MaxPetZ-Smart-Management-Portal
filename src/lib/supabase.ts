@@ -52,29 +52,61 @@ function cleanKeyOrFallback(key: string): string {
 
 export interface DetailedConnectionTest {
   authStatus: 'PASS' | 'FAIL';
+  authSessionActive: boolean;
+  authUserEmail?: string | null;
   authError?: string;
   readStatus: 'PASS' | 'FAIL';
   readError?: string;
   writeStatus: 'PASS' | 'FAIL';
   writeError?: string;
   databaseConnected: boolean; // True ONLY if real DB tables respond successfully
+  cartDueConnected: boolean; // True if all 10 cart_due_* tables exist and respond
+  cartDueRpcReady: boolean; // True if upgraded atomic financial RPCs & columns are installed
   tablesFound: Record<string, boolean>;
+  cartDueTablesFound: Record<string, boolean>;
   checkedAt: string;
   sanitizedUrl: string;
 }
 
+export interface CartDuePersistenceVerification {
+  success: boolean;
+  steps: {
+    step: string;
+    status: 'PASS' | 'FAIL' | 'SKIPPED';
+    detail: string;
+  }[];
+  checkedAt: string;
+}
+
+export const CART_DUE_TABLES = [
+  'cart_due_records',
+  'cart_due_import_batches',
+  'cart_due_import_errors',
+  'cart_due_payments',
+  'cart_due_advance_credits',
+  'cart_due_advance_allocations',
+  'cart_due_followups',
+  'cart_due_followup_notes',
+  'cart_due_reminders',
+  'cart_due_ngo_master',
+] as const;
+
 /**
- * Executes live tests:
- * 1. Authentication endpoint test
- * 2. Database read test on tables (invoices, ngo_master, tasks, etc.)
- * 3. Database write capability probe
+ * Executes live tests across Invoice Dues, Tasks, and all 10 Cart Due tables:
+ * 1. Authentication & session status
+ * 2. Database schema check on core + Cart Due tables
+ * 3. Cart Due upgraded columns + atomic RPC availability check
  */
 export async function runComprehensiveConnectionTest(): Promise<DetailedConnectionTest> {
   const result: DetailedConnectionTest = {
     authStatus: 'FAIL',
+    authSessionActive: false,
+    authUserEmail: null,
     readStatus: 'FAIL',
     writeStatus: 'FAIL',
     databaseConnected: false,
+    cartDueConnected: false,
+    cartDueRpcReady: false,
     tablesFound: {
       invoices: false,
       ngo_master: false,
@@ -83,27 +115,41 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       profiles: false,
       task_history: false,
     },
+    cartDueTablesFound: {
+      cart_due_records: false,
+      cart_due_import_batches: false,
+      cart_due_import_errors: false,
+      cart_due_payments: false,
+      cart_due_advance_credits: false,
+      cart_due_advance_allocations: false,
+      cart_due_followups: false,
+      cart_due_followup_notes: false,
+      cart_due_reminders: false,
+      cart_due_ngo_master: false,
+    },
     checkedAt: new Date().toISOString(),
     sanitizedUrl: cleanSupabaseUrl,
   };
 
   // 1. Auth Test
   try {
-    const { error: authError } = await supabase.auth.getSession();
+    const { data: sessionData, error: authError } = await supabase.auth.getSession();
     if (authError) {
       result.authStatus = 'FAIL';
       result.authError = authError.message;
     } else {
       result.authStatus = 'PASS';
+      result.authSessionActive = Boolean(sessionData.session?.user);
+      result.authUserEmail = sessionData.session?.user?.email || null;
     }
   } catch (err: unknown) {
     result.authStatus = 'FAIL';
     result.authError = err instanceof Error ? err.message : 'Auth request failed';
   }
 
-  // 2. Database Read Test across core tables
+  // 2. Database Read Test across core tables & all 10 Cart Due tables
   try {
-    const [invRes, ngoRes, taskRes, batchRes, profRes, histRes] = await Promise.allSettled([
+    const coreQueries = await Promise.allSettled([
       supabase.from('invoices').select('id', { head: true, count: 'exact' }),
       supabase.from('ngo_master').select('id', { head: true, count: 'exact' }),
       supabase.from('tasks').select('id', { head: true, count: 'exact' }),
@@ -112,36 +158,35 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       supabase.from('task_history').select('id', { head: true, count: 'exact' }),
     ]);
 
-    if (invRes.status === 'fulfilled' && !invRes.value.error) {
-      result.tablesFound.invoices = true;
-    } else if (invRes.status === 'fulfilled' && invRes.value.error) {
-      result.readError = `invoices: ${invRes.value.error.message}`;
-    }
+    const coreKeys = ['invoices', 'ngo_master', 'tasks', 'import_batches', 'profiles', 'task_history'];
+    coreQueries.forEach((res, idx) => {
+      const k = coreKeys[idx];
+      if (res.status === 'fulfilled' && !res.value.error) {
+        result.tablesFound[k] = true;
+      } else if (res.status === 'fulfilled' && res.value.error && !result.readError) {
+        result.readError = `${k}: ${res.value.error.message}`;
+      }
+    });
 
-    if (ngoRes.status === 'fulfilled' && !ngoRes.value.error) {
-      result.tablesFound.ngo_master = true;
-    } else if (ngoRes.status === 'fulfilled' && ngoRes.value.error && !result.readError) {
-      result.readError = `ngo_master: ${ngoRes.value.error.message}`;
-    }
+    const cartQueries = await Promise.allSettled(
+      CART_DUE_TABLES.map(tbl => supabase.from(tbl).select('id', { head: true, count: 'exact' }))
+    );
 
-    if (taskRes.status === 'fulfilled' && !taskRes.value.error) {
-      result.tablesFound.tasks = true;
-    }
+    cartQueries.forEach((res, idx) => {
+      const tbl = CART_DUE_TABLES[idx];
+      if (res.status === 'fulfilled' && !res.value.error) {
+        result.cartDueTablesFound[tbl] = true;
+      } else if (res.status === 'fulfilled' && res.value.error && !result.readError) {
+        result.readError = `${tbl}: ${res.value.error.message}`;
+      }
+    });
 
-    if (batchRes.status === 'fulfilled' && !batchRes.value.error) {
-      result.tablesFound.import_batches = true;
-    }
+    result.cartDueConnected = CART_DUE_TABLES.every(tbl => result.cartDueTablesFound[tbl]);
 
-    if (profRes.status === 'fulfilled' && !profRes.value.error) {
-      result.tablesFound.profiles = true;
-    }
-
-    if (histRes.status === 'fulfilled' && !histRes.value.error) {
-      result.tablesFound.task_history = true;
-    }
-
-    // Read succeeds if at least the core invoices table exists and responds
-    if (result.tablesFound.invoices) {
+    if (result.tablesFound.invoices && result.cartDueConnected) {
+      result.readStatus = 'PASS';
+      result.databaseConnected = true;
+    } else if (result.tablesFound.invoices) {
       result.readStatus = 'PASS';
       result.databaseConnected = true;
     } else {
@@ -155,28 +200,158 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
     result.readError = err instanceof Error ? err.message : 'Database read query failed';
   }
 
-  // 3. Database Write Test (probe write access or check RLS)
-  if (result.databaseConnected) {
+  // 3. Check Cart Due upgraded columns + atomic RPC readiness
+  if (result.cartDueConnected) {
     try {
-      // Test read-after-write with head request or safe RLS probe
-      const { error: writeProbeErr } = await supabase
-        .from('import_errors')
-        .select('id', { head: true, count: 'exact' });
+      const { error: colErr } = await supabase
+        .from('cart_due_payments')
+        .select('id,idempotency_key')
+        .limit(1);
 
-      if (!writeProbeErr) {
-        result.writeStatus = 'PASS';
-      } else {
-        result.writeStatus = 'FAIL';
-        result.writeError = writeProbeErr.message;
+      const { error: batchColErr } = await supabase
+        .from('cart_due_import_batches')
+        .select('id,ngo_count')
+        .limit(1);
+
+      // Probe RPC existence with an invalid/non-existent UUID; if RPC exists, it returns "Authentication required" or "Cart Due record not found", NOT PGRST202
+      const { error: rpcErr } = await supabase.rpc('cart_due_record_payment', {
+        p_record_id: '00000000-0000-0000-0000-000000000000',
+        p_amount: 1,
+        p_payment_method: 'UPI',
+      });
+
+      const rpcMissing = rpcErr?.code === 'PGRST202' || rpcErr?.message?.toLowerCase().includes('could not find the function');
+      result.cartDueRpcReady = !colErr && !batchColErr && !rpcMissing;
+
+      result.writeStatus = result.authSessionActive ? 'PASS' : 'FAIL';
+      if (!result.authSessionActive) {
+        result.writeError = 'Sign in with a real Supabase Auth user (not Demo mode) to verify authenticated writes.';
       }
     } catch (err: unknown) {
       result.writeStatus = 'FAIL';
-      result.writeError = err instanceof Error ? err.message : 'Write check failed';
+      result.writeError = err instanceof Error ? err.message : 'Cart Due RPC check failed';
     }
   } else {
     result.writeStatus = 'FAIL';
-    result.writeError = 'Pending database schema creation';
+    result.writeError = 'Pending Cart Due database schema creation';
   }
 
   return result;
+}
+
+/**
+ * Performs an end-to-end live Supabase persistence verification on cart_due_records:
+ * 1. Checks authenticated Supabase session
+ * 2. Inserts a uniquely marked verification record
+ * 3. Reads it back from Supabase & verifies field equality
+ * 4. Deletes the verification record and confirms removal
+ */
+export async function verifyCartDuePersistence(): Promise<CartDuePersistenceVerification> {
+  const steps: CartDuePersistenceVerification['steps'] = [];
+  const checkedAt = new Date().toISOString();
+
+  const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+  if (sessionErr || !sessionData.session?.user) {
+    steps.push({
+      step: '1. Authenticated Session Check',
+      status: 'FAIL',
+      detail: sessionErr?.message || 'No active Supabase Auth session. Sign out of Demo mode and sign in with a real Supabase account.',
+    });
+    return { success: false, steps, checkedAt };
+  }
+
+  steps.push({
+    step: '1. Authenticated Session Check',
+    status: 'PASS',
+    detail: `Authenticated as ${sessionData.session.user.email}`,
+  });
+
+  const testId = crypto.randomUUID();
+  const testPayload = {
+    id: testId,
+    sr_no: 'VERIFY-01',
+    client_id: '009999-TEST',
+    client_name: '__VERIFY_PERSISTENCE_CLIENT__',
+    client_type: 'NORMAL',
+    ngo_name: null,
+    provider_name: '__VERIFY_PROVIDER__',
+    record_date: new Date().toISOString().split('T')[0],
+    original_amount: 1234.5,
+    paid_amount: 0,
+    remaining_amount: 1234.5,
+    status: 'Unpaid',
+    notes: 'Automated Supabase persistence verification record',
+  };
+
+  // Step 2: Insert
+  const { error: insertErr } = await supabase.from('cart_due_records').insert([testPayload]);
+  if (insertErr) {
+    steps.push({
+      step: '2. Insert Test Cart Due Record',
+      status: 'FAIL',
+      detail: `${insertErr.code || 'ERR'}: ${insertErr.message}`,
+    });
+    return { success: false, steps, checkedAt };
+  }
+  steps.push({
+    step: '2. Insert Test Cart Due Record',
+    status: 'PASS',
+    detail: `Inserted record ${testId} with Client ID "${testPayload.client_id}"`,
+  });
+
+  // Step 3: Read back
+  const { data: readBack, error: readErr } = await supabase
+    .from('cart_due_records')
+    .select('*')
+    .eq('id', testId)
+    .single();
+
+  if (readErr || !readBack || readBack.client_id !== testPayload.client_id || Number(readBack.remaining_amount) !== 1234.5) {
+    steps.push({
+      step: '3. Read Back & Verify Persistence',
+      status: 'FAIL',
+      detail: readErr?.message || 'Inserted record could not be read back with matching fields.',
+    });
+    // Attempt cleanup
+    await supabase.from('cart_due_records').delete().eq('id', testId);
+    return { success: false, steps, checkedAt };
+  }
+  steps.push({
+    step: '3. Read Back & Verify Persistence',
+    status: 'PASS',
+    detail: `Verified Client ID "${readBack.client_id}" and Remaining ₹${readBack.remaining_amount} persisted in PostgreSQL`,
+  });
+
+  // Step 4: Delete test record & verify deletion
+  const { error: delErr } = await supabase.from('cart_due_records').delete().eq('id', testId);
+  if (delErr) {
+    steps.push({
+      step: '4. Clean Up Test Record',
+      status: 'FAIL',
+      detail: `${delErr.code || 'ERR'}: ${delErr.message}`,
+    });
+    return { success: false, steps, checkedAt };
+  }
+
+  const { data: verifyGone } = await supabase
+    .from('cart_due_records')
+    .select('id')
+    .eq('id', testId);
+
+  if (verifyGone && verifyGone.length > 0) {
+    steps.push({
+      step: '4. Clean Up Test Record',
+      status: 'FAIL',
+      detail: 'Test record still exists after delete.',
+    });
+    return { success: false, steps, checkedAt };
+  }
+
+  steps.push({
+    step: '4. Clean Up Test Record',
+    status: 'PASS',
+    detail: 'Test record deleted and confirmed removed from Supabase.',
+  });
+
+  return { success: true, steps, checkedAt };
 }

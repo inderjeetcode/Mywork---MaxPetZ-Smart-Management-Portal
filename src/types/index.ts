@@ -262,6 +262,7 @@ export interface CartDuePayment {
   reference_no?: string;
   notes?: string;
   is_advance_excess?: boolean;
+  idempotency_key?: string;
   created_at: string;
 }
 
@@ -285,6 +286,8 @@ export interface CartDueAdvanceAllocation {
   allocated_amount: number;
   allocated_date: string;
   notes?: string;
+  idempotency_key?: string;
+  created_at?: string;
 }
 
 export interface CartDueFollowup {
@@ -307,6 +310,23 @@ export interface CartDueFollowup {
   updated_at?: string;
 }
 
+export interface CartDueFollowupNote {
+  id: string;
+  followup_id: string;
+  author_id?: string | null;
+  note_text: string;
+  created_at: string;
+}
+
+export interface CartDueReminder {
+  id: string;
+  followup_id: string;
+  user_id: string;
+  reminder_time: string;
+  is_dismissed: boolean;
+  created_at: string;
+}
+
 export interface CartDueImportBatch {
   id: string;
   file_name: string;
@@ -319,6 +339,7 @@ export interface CartDueImportBatch {
   ngo_count?: number;
   normal_count?: number;
   unclassified_count?: number;
+  uploaded_by?: string | null;
   created_at: string;
 }
 

@@ -28,7 +28,7 @@ import { CartDueCollectionsView } from './components/cartDue/CartDueCollectionsV
 import { CartDueAnalyticsView } from './components/cartDue/CartDueAnalyticsView';
 import { CartDueDataManagementView } from './components/cartDue/CartDueDataManagementView';
 import { CartDueFilterBar } from './components/cartDue/CartDueFilterBar';
-import { X } from 'lucide-react';
+import { X, AlertTriangle, RefreshCw, Database } from 'lucide-react';
 
 const MainPortal: React.FC = () => {
   const { user, loading: authLoading } = useAuth();
@@ -64,6 +64,9 @@ const MainPortal: React.FC = () => {
     setFilters: setCartFilters,
     resetFilters: resetCartFilters,
     availableProviders: cartAvailableProviders,
+    syncError: cartSyncError,
+    isAuthenticatedSession: isAuthenticatedCartSession,
+    refreshData: refreshCartData,
   } = useCartDue();
 
   const { overdueTasksCount } = useTasks();
@@ -255,6 +258,44 @@ const MainPortal: React.FC = () => {
           ) : activeDashboard === 'cart_due' ? (
             /* Cart Due Dashboard (100% Isolated 3rd Main Dashboard) */
             <div className="max-w-7xl mx-auto space-y-6">
+              {(!isAuthenticatedCartSession || cartSyncError) && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">
+                        {!isAuthenticatedCartSession
+                          ? 'Demo Mode Active — Supabase Auth Required for Persistent Storage'
+                          : 'Supabase Cart Due Sync Notice'}
+                      </div>
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
+                        {cartSyncError ||
+                          'Sign out of Demo mode and sign in with your Supabase portal account to load and save Cart Due data.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => refreshCartData()}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-semibold flex items-center gap-1.5 hover:bg-amber-100/70"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry Sync</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setActiveDashboard('dues');
+                        setActiveDuesTab('database');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1.5"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>Settings &amp; SQL</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Cart Due Filter Bar */}
               {showCartDueFilter && (
                 <CartDueFilterBar

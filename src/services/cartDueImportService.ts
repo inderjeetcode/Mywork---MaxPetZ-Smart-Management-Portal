@@ -117,7 +117,7 @@ export function normalizeCartDueRow(
   }
 
   const recordDate = normalizeExcelDate(rawDate);
-  const clientId = rawClientId || `CL-${Math.floor(10000 + Math.random() * 90000)}`;
+  const clientId = rawClientId;
 
   const srNo = srNoKey && row[srNoKey] !== undefined ? String(row[srNoKey]).trim() : index + 1;
 
@@ -191,17 +191,21 @@ export function checkCartDueDuplicates(
   duplicates: CartDueDuplicateResolution[];
   uniqueRecords: Omit<CartDueRecord, 'id'>[];
 } {
+  const buildDupKey = (clientId: string, clientName: string, providerName: string, recordDate: string) => {
+    const idPart = clientId.trim().toUpperCase() || `NAME:${clientName.trim().toLowerCase()}`;
+    return `${idPart}___${providerName.trim().toLowerCase()}___${recordDate}`;
+  };
+
   const existingMap = new Map<string, CartDueRecord>();
   existingRecords.forEach(r => {
-    const key = `${r.client_id.trim().toUpperCase()}___${r.provider_name.trim().toLowerCase()}___${r.record_date}`;
-    existingMap.set(key, r);
+    existingMap.set(buildDupKey(r.client_id, r.client_name, r.provider_name, r.record_date), r);
   });
 
   const duplicates: CartDueDuplicateResolution[] = [];
   const uniqueRecords: Omit<CartDueRecord, 'id'>[] = [];
 
   newRecords.forEach(rec => {
-    const key = `${rec.client_id.trim().toUpperCase()}___${rec.provider_name.trim().toLowerCase()}___${rec.record_date}`;
+    const key = buildDupKey(rec.client_id, rec.client_name, rec.provider_name, rec.record_date);
     const existing = existingMap.get(key);
     if (existing) {
       duplicates.push({

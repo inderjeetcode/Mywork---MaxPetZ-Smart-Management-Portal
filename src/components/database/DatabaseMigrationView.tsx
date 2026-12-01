@@ -11,15 +11,28 @@ import {
   Key,
   ShieldCheck,
   CheckCircle2,
-  XCircle
+  XCircle,
+  Play
 } from 'lucide-react';
-import { SUPABASE_MIGRATION_SQL } from '../../lib/sqlMigration';
-import { runComprehensiveConnectionTest, DetailedConnectionTest, cleanSupabaseUrl } from '../../lib/supabase';
+import { SUPABASE_MIGRATION_SQL, CART_DUE_SQL_MIGRATION } from '../../lib/sqlMigration';
+import { 
+  runComprehensiveConnectionTest, 
+  verifyCartDuePersistence,
+  DetailedConnectionTest, 
+  CartDuePersistenceVerification,
+  CART_DUE_TABLES,
+  cleanSupabaseUrl 
+} from '../../lib/supabase';
 
 export const DatabaseMigrationView: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<DetailedConnectionTest | null>(null);
+  const [sqlViewMode, setSqlViewMode] = useState<'cart_due' | 'full'>('cart_due');
+  const [verifyingPersistence, setVerifyingPersistence] = useState(false);
+  const [verificationResult, setVerificationResult] = useState<CartDuePersistenceVerification | null>(null);
+
+  const activeSql = sqlViewMode === 'cart_due' ? CART_DUE_SQL_MIGRATION : SUPABASE_MIGRATION_SQL;
 
   const runDiagnostics = async () => {
     setTesting(true);
@@ -28,66 +41,162 @@ export const DatabaseMigrationView: React.FC = () => {
     setTesting(false);
   };
 
+  const handleVerifyPersistence = async () => {
+    setVerifyingPersistence(true);
+    const res = await verifyCartDuePersistence();
+    setVerificationResult(res);
+    setVerifyingPersistence(false);
+    await runDiagnostics();
+  };
+
   useEffect(() => {
     runDiagnostics();
   }, []);
 
   const handleCopySQL = () => {
-    navigator.clipboard.writeText(SUPABASE_MIGRATION_SQL);
+    navigator.clipboard.writeText(activeSql);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
 
   const handleDownloadSQL = () => {
-    const blob = new Blob([SUPABASE_MIGRATION_SQL], { type: 'text/plain;charset=utf-8;' });
+    const blob = new Blob([activeSql], { type: 'text/plain;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = 'maxpetz_supabase_migration.sql';
+    link.download = sqlViewMode === 'cart_due'
+      ? 'maxpetz_cart_due_supabase_migration.sql'
+      : 'maxpetz_supabase_migration.sql';
     link.click();
   };
 
   return (
     <div className="space-y-5">
       {/* Supabase Connection Header */}
-      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+      <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold ${
-              testResult?.databaseConnected 
+              testResult?.databaseConnected && testResult?.cartDueConnected
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400' 
                 : 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
             }`}>
               <Database className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
                 <span>Supabase PostgreSQL Integration & Diagnostics</span>
                 <span className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
-                  testResult?.databaseConnected
+                  testResult?.databaseConnected && testResult?.cartDueConnected
                     ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                     : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                 }`}>
-                  {testResult?.databaseConnected ? 'Database Connected' : 'Schema Pending'}
+                  {testResult?.databaseConnected && testResult?.cartDueConnected ? 'All 10 Cart Due Tables Connected' : 'Schema Pending'}
                 </span>
+                {testResult?.cartDueConnected && (
+                  <span className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
+                    testResult.cartDueRpcReady
+                      ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                      : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  }`}>
+                    {testResult.cartDueRpcReady ? 'Atomic RPCs Active' : 'RPC Upgrade Pending'}
+                  </span>
+                )}
               </h2>
               <div className="text-xs text-slate-500 font-mono mt-0.5">
                 {cleanSupabaseUrl}
+                {testResult?.authUserEmail && (
+                  <span className="ml-2 text-emerald-600 dark:text-emerald-400">
+                    · Authenticated: {testResult.authUserEmail}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          <button
-            onClick={runDiagnostics}
-            disabled={testing}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
-            <span>Re-test Auth & Tables</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleVerifyPersistence}
+              disabled={verifyingPersistence}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors disabled:opacity-50"
+            >
+              <Play className={`w-3.5 h-3.5 ${verifyingPersistence ? 'animate-pulse' : ''}`} />
+              <span>{verifyingPersistence ? 'Testing Write/Read/Delete...' : 'Verify Cart Due Persistence'}</span>
+            </button>
+
+            <button
+              onClick={runDiagnostics}
+              disabled={testing}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
+              <span>Re-test Auth & Tables</span>
+            </button>
+          </div>
         </div>
 
+        {/* Auth / RPC Notices */}
+        {testResult && !testResult.authSessionActive && (
+          <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Demo Session Active (Read/Write Blocked by RLS):</strong>{' '}
+              You are currently not signed in with a real Supabase Auth account. Row Level Security requires an authenticated Supabase session to read or persist Cart Due data across devices.
+            </div>
+          </div>
+        )}
+
+        {testResult && testResult.cartDueConnected && !testResult.cartDueRpcReady && (
+          <div className="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-200 flex items-start gap-2">
+            <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Cart Due Atomic Financial RPC Upgrade Available:</strong>{' '}
+              All 10 Cart Due tables exist, but the latest transactional RPCs (`cart_due_record_payment`, `cart_due_add_advance_credit`, `cart_due_allocate_advance_credit`) and `idempotency_key` columns have not been applied yet. Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
+            </div>
+          </div>
+        )}
+
+        {/* Live End-to-End Persistence Verification Report */}
+        {verificationResult && (
+          <div className={`p-3.5 rounded-lg border text-xs space-y-2 ${
+            verificationResult.success
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+              : 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
+          }`}>
+            <div className="font-bold flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                {verificationResult.success ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <XCircle className="w-4 h-4 text-rose-600" />
+                )}
+                <span>
+                  Cart Due Persistence Verification {verificationResult.success ? 'PASSED' : 'FAILED'}
+                </span>
+              </span>
+              <span className="text-[10px] font-mono text-slate-500">
+                {new Date(verificationResult.checkedAt).toLocaleTimeString()}
+              </span>
+            </div>
+            <div className="space-y-1">
+              {verificationResult.steps.map((s, idx) => (
+                <div key={idx} className="flex items-start gap-2 text-[11px]">
+                  <span className={`font-mono font-bold shrink-0 ${
+                    s.status === 'PASS' ? 'text-emerald-600' : 'text-rose-600'
+                  }`}>
+                    [{s.status}]
+                  </span>
+                  <div>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">{s.step}:</span>{' '}
+                    <span className="text-slate-600 dark:text-slate-300">{s.detail}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Technical Error Notice if tables not found */}
-        {testResult && !testResult.databaseConnected && testResult.readError && (
+        {testResult && (!testResult.databaseConnected || !testResult.cartDueConnected) && testResult.readError && (
           <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div>
@@ -99,65 +208,47 @@ export const DatabaseMigrationView: React.FC = () => {
           </div>
         )}
 
-        {/* Live Diagnostics Card */}
+        {/* Live Diagnostics Card: Core Tables + 10 Cart Due Tables */}
         {testResult && (
-          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
+          <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-3">
             <div className="font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-              <span>Live Diagnostic Test Results:</span>
+              <span>Core Invoice Dues & Task Tables:</span>
               <span className="text-[11px] font-mono text-slate-400">
                 Tested at: {new Date(testResult.checkedAt).toLocaleTimeString()}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2 pt-1 font-mono text-[11px]">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2 font-mono text-[11px]">
               <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                 <div className="text-slate-400 text-[10px]">SUPABASE AUTH</div>
-                <div className={`font-bold ${testResult.authStatus === 'PASS' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500'}`}>
-                  {testResult.authStatus === 'PASS' ? 'PASS (Ready)' : 'AUTH ERR'}
+                <div className={`font-bold ${testResult.authSessionActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'}`}>
+                  {testResult.authSessionActive ? 'PASS (Signed In)' : 'NO SESSION'}
                 </div>
               </div>
 
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">invoices TABLE</div>
-                <div className={`font-bold ${testResult.tablesFound.invoices ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.invoices ? 'PASS (Exists)' : 'NEEDS SQL'}
+              {(['invoices', 'ngo_master', 'tasks', 'import_batches', 'profiles', 'task_history'] as const).map(tbl => (
+                <div key={tbl} className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div className="text-slate-400 text-[10px] truncate">{tbl}</div>
+                  <div className={`font-bold ${testResult.tablesFound[tbl] ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {testResult.tablesFound[tbl] ? 'PASS (Exists)' : 'NEEDS SQL'}
+                  </div>
                 </div>
-              </div>
+              ))}
+            </div>
 
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">ngo_master TABLE</div>
-                <div className={`font-bold ${testResult.tablesFound.ngo_master ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.ngo_master ? 'PASS (Exists)' : 'NEEDS SQL'}
-                </div>
-              </div>
+            <div className="font-semibold text-slate-700 dark:text-slate-300 pt-1">
+              Isolated Cart Due Tables (10 Tables + Transactional RPCs):
+            </div>
 
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">tasks TABLE</div>
-                <div className={`font-bold ${testResult.tablesFound.tasks ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.tasks ? 'PASS (Exists)' : 'NEEDS SQL'}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 font-mono text-[11px]">
+              {CART_DUE_TABLES.map(tbl => (
+                <div key={tbl} className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div className="text-slate-400 text-[10px] truncate" title={tbl}>{tbl}</div>
+                  <div className={`font-bold ${testResult.cartDueTablesFound[tbl] ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {testResult.cartDueTablesFound[tbl] ? 'PASS (Exists)' : 'NEEDS SQL'}
+                  </div>
                 </div>
-              </div>
-
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">import_batches</div>
-                <div className={`font-bold ${testResult.tablesFound.import_batches ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.import_batches ? 'PASS (Exists)' : 'NEEDS SQL'}
-                </div>
-              </div>
-
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">profiles TABLE</div>
-                <div className={`font-bold ${testResult.tablesFound.profiles ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.profiles ? 'PASS (Exists)' : 'NEEDS SQL'}
-                </div>
-              </div>
-
-              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                <div className="text-slate-400 text-[10px]">task_history</div>
-                <div className={`font-bold ${testResult.tablesFound.task_history ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {testResult.tablesFound.task_history ? 'PASS (Exists)' : 'NEEDS SQL'}
-                </div>
-              </div>
+              ))}
             </div>
           </div>
         )}
@@ -169,14 +260,41 @@ export const DatabaseMigrationView: React.FC = () => {
           <div>
             <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-500" />
-              <span>Full PostgreSQL Database Migration Script</span>
+              <span>PostgreSQL Database Migration Script</span>
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Covers 12 tables, indexes, automatic triggers, Row Level Security (RLS), and private storage bucket.
+              {sqlViewMode === 'cart_due'
+                ? 'Standalone Cart Due migration covering 10 isolated tables, financial constraints, RLS, and atomic RPCs.'
+                : 'Complete 23-table portal schema covering Invoice Dues, NGO Master, My Tasks, and Cart Due.'}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setSqlViewMode('cart_due')}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  sqlViewMode === 'cart_due'
+                    ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Cart Due SQL (10 Tables + RPCs)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSqlViewMode('full')}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  sqlViewMode === 'full'
+                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Full Portal SQL (23 Tables)
+              </button>
+            </div>
+
             <button
               onClick={handleCopySQL}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors"
@@ -205,9 +323,9 @@ export const DatabaseMigrationView: React.FC = () => {
             <li>Open your Supabase Project Dashboard at <a href="https://supabase.com/dashboard" target="_blank" rel="noreferrer" className="underline font-semibold text-blue-700 dark:text-blue-400 inline-flex items-center gap-0.5">supabase.com <ExternalLink className="w-2.5 h-2.5" /></a>.</li>
             <li>In the left sidebar, click on <strong>SQL Editor</strong>.</li>
             <li>Click <strong>New query</strong>.</li>
-            <li>Click the blue <strong>"Copy Migration SQL"</strong> button above, and paste it into the editor.</li>
+            <li>Click the blue <strong>&quot;Copy Migration SQL&quot;</strong> button above, and paste it into the editor.</li>
             <li>Click <strong>Run (Ctrl + Enter)</strong>.</li>
-            <li>Come back to this tab and click <strong>"Re-test Tables & Auth"</strong> to confirm all 12 tables show PASS!</li>
+            <li>Sign in with a real Supabase account and click <strong>&quot;Verify Cart Due Persistence&quot;</strong> above to run a live insert/read/delete check.</li>
           </ol>
         </div>
 
@@ -217,7 +335,7 @@ export const DatabaseMigrationView: React.FC = () => {
             SQL Code Preview (Safe & Repeatable):
           </div>
           <pre className="p-4 rounded-xl bg-slate-950 text-slate-200 font-mono text-[11px] leading-relaxed max-h-96 overflow-y-auto border border-slate-800">
-            {SUPABASE_MIGRATION_SQL}
+            {activeSql}
           </pre>
         </div>
       </div>

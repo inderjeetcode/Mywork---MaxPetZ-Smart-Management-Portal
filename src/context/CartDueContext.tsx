@@ -5,7 +5,10 @@ import {
   CartDueAdvanceCredit,
   CartDueAdvanceAllocation,
   CartDueFollowup,
+  CartDueFollowupNote,
+  CartDueReminder,
   CartDueImportBatch,
+  CartDueImportError,
   CartDueFilterState,
   CartDueClientSummary,
   CartDueProviderSummary,
@@ -17,25 +20,27 @@ import {
   NGO,
 } from '../types';
 import { supabase } from '../lib/supabase';
+import { useAuth } from './AuthContext';
 import { subDays, startOfMonth, endOfMonth, subMonths, isWithinInterval, parseISO, startOfDay } from 'date-fns';
 
-const LOCAL_CART_RECORDS_KEY = 'maxpetz_cart_due_records_v1';
-const LOCAL_CART_PAYMENTS_KEY = 'maxpetz_cart_due_payments_v1';
-const LOCAL_CART_ADVANCES_KEY = 'maxpetz_cart_due_advances_v1';
-const LOCAL_CART_ALLOCATIONS_KEY = 'maxpetz_cart_due_allocations_v1';
-const LOCAL_CART_FOLLOWUPS_KEY = 'maxpetz_cart_due_followups_v1';
-const LOCAL_CART_BATCHES_KEY = 'maxpetz_cart_due_batches_v1';
-const LOCAL_CART_NGOS_KEY = 'maxpetz_cart_due_ngos_v1';
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
 interface CartDueContextType {
   records: CartDueRecord[];
   filteredRecords: CartDueRecord[];
   payments: CartDuePayment[];
   advanceCredits: CartDueAdvanceCredit[];
+  advanceAllocations: CartDueAdvanceAllocation[];
   followups: CartDueFollowup[];
+  followupNotes: CartDueFollowupNote[];
+  reminders: CartDueReminder[];
   importBatches: CartDueImportBatch[];
+  importErrors: CartDueImportError[];
   cartNgos: CartDueNGO[];
   loading: boolean;
+  syncError: string | null;
+  isAuthenticatedSession: boolean;
+  refreshData: () => Promise<void>;
   filters: CartDueFilterState;
   setFilters: React.Dispatch<React.SetStateAction<CartDueFilterState>>;
   resetFilters: () => void;
@@ -75,6 +80,22 @@ interface CartDueContextType {
   overdueFollowups: CartDueFollowup[];
   completedFollowups: CartDueFollowup[];
 
+  // Cart Due Record CRUD Actions
+  addCartDueRecord: (params: {
+    client_id: string;
+    client_name: string;
+    provider_name: string;
+    record_date: string;
+    original_amount: number;
+    sr_no?: string;
+    notes?: string;
+  }) => Promise<{ success: boolean; record?: CartDueRecord; error?: string }>;
+  updateCartDueRecord: (
+    id: string,
+    updates: Partial<Pick<CartDueRecord, 'client_id' | 'client_name' | 'provider_name' | 'record_date' | 'original_amount' | 'sr_no' | 'notes'>>
+  ) => Promise<{ success: boolean; error?: string }>;
+  deleteCartDueRecord: (id: string) => Promise<{ success: boolean; error?: string }>;
+
   // NGO Master Management Actions
   addCartNgo: (
     ngoData: Omit<CartDueNGO, 'id' | 'created_at' | 'updated_at'>
@@ -83,11 +104,11 @@ interface CartDueContextType {
     id: string,
     updates: Partial<CartDueNGO>
   ) => Promise<{ success: boolean; error?: string }>;
-  toggleCartNgoStatus: (id: string) => Promise<void>;
-  deleteCartNgo: (id: string) => Promise<void>;
+  toggleCartNgoStatus: (id: string) => Promise<{ success: boolean; error?: string }>;
+  deleteCartNgo: (id: string) => Promise<{ success: boolean; error?: string }>;
   copyFromDuesNgoMaster: (
     duesNgos: NGO[]
-  ) => Promise<{ importedCount: number; skippedCount: number }>;
+  ) => Promise<{ importedCount: number; skippedCount: number; error?: string }>;
 
   // Payment & Advance Actions
   recordPayment: (params: {
@@ -96,37 +117,49 @@ interface CartDueContextType {
     paymentMethod: CartDuePaymentMethod;
     referenceNo?: string;
     notes?: string;
+    idempotencyKey?: string;
   }) => Promise<{ success: boolean; isExcess?: boolean; excessAmount?: number; error?: string }>;
   addAdvanceCredit: (
     clientId: string,
     clientName: string,
     amount: number,
     paymentMethod: CartDuePaymentMethod,
-    notes?: string
-  ) => Promise<{ success: boolean }>;
+    notes?: string,
+    idempotencyKey?: string
+  ) => Promise<{ success: boolean; error?: string }>;
   allocateAdvanceCredit: (
     advanceCreditId: string,
     recordId: string,
-    amount: number
+    amount: number,
+    notes?: string,
+    idempotencyKey?: string
   ) => Promise<{ success: boolean; error?: string }>;
 
-  // Follow-up Actions
+  // Follow-up, Notes & Reminders Actions
   addFollowup: (
     followup: Omit<CartDueFollowup, 'id' | 'created_at' | 'updated_at'>
   ) => Promise<CartDueFollowup>;
-  updateFollowup: (id: string, updates: Partial<CartDueFollowup>) => Promise<void>;
-  completeFollowup: (id: string, notes?: string) => Promise<void>;
-  deleteFollowup: (id: string) => Promise<void>;
+  updateFollowup: (id: string, updates: Partial<CartDueFollowup>) => Promise<{ success: boolean; error?: string }>;
+  completeFollowup: (id: string, notes?: string) => Promise<{ success: boolean; error?: string }>;
+  deleteFollowup: (id: string) => Promise<{ success: boolean; error?: string }>;
+  addFollowupNote: (followupId: string, noteText: string) => Promise<{ success: boolean; error?: string }>;
+  dismissReminder: (reminderId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Data Management & Import Operations
   commitImport: (
     recordsToInsert: Omit<CartDueRecord, 'id'>[],
     recordsToUpdate: { id: string; data: Partial<CartDueRecord> }[],
-    batchMeta: { fileName: string; fileSize: number; totalRows: number; skippedCount: number }
+    batchMeta: {
+      fileName: string;
+      fileSize: number;
+      totalRows: number;
+      skippedCount: number;
+      invalidRows?: { rowIndex: number; raw: Record<string, unknown>; error: string }[];
+    }
   ) => Promise<{ success: boolean; error?: string }>;
-  deleteBatch: (batchId: string) => Promise<void>;
-  deleteSelectedRecords: (ids: string[]) => Promise<void>;
-  deleteAllCartDueData: () => Promise<void>;
+  deleteBatch: (batchId: string) => Promise<{ success: boolean; error?: string }>;
+  deleteSelectedRecords: (ids: string[]) => Promise<{ success: boolean; error?: string }>;
+  deleteAllCartDueData: () => Promise<{ success: boolean; error?: string }>;
 }
 
 const initialFilters: CartDueFilterState = {
@@ -141,175 +174,175 @@ const initialFilters: CartDueFilterState = {
 
 const CartDueContext = createContext<CartDueContextType | undefined>(undefined);
 
+function isRpcMissingError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === 'PGRST202' ||
+    Boolean(err.message && err.message.toLowerCase().includes('could not find the function'))
+  );
+}
+
 export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { session } = useAuth();
+  const isAuthenticatedSession = Boolean(session?.user);
+
   const [rawRecords, setRawRecords] = useState<CartDueRecord[]>([]);
   const [payments, setPayments] = useState<CartDuePayment[]>([]);
   const [advanceCredits, setAdvanceCredits] = useState<CartDueAdvanceCredit[]>([]);
   const [advanceAllocations, setAdvanceAllocations] = useState<CartDueAdvanceAllocation[]>([]);
   const [followups, setFollowups] = useState<CartDueFollowup[]>([]);
+  const [followupNotes, setFollowupNotes] = useState<CartDueFollowupNote[]>([]);
+  const [reminders, setReminders] = useState<CartDueReminder[]>([]);
   const [importBatches, setImportBatches] = useState<CartDueImportBatch[]>([]);
-  // Cart Due NGO Master starts empty ready for user input (no fake NGOs)
+  const [importErrors, setImportErrors] = useState<CartDueImportError[]>([]);
   const [cartNgos, setCartNgos] = useState<CartDueNGO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [filters, setFilters] = useState<CartDueFilterState>(initialFilters);
 
-  // Initialize data from Supabase or localStorage
+  const clearState = useCallback(() => {
+    setRawRecords([]);
+    setPayments([]);
+    setAdvanceCredits([]);
+    setAdvanceAllocations([]);
+    setFollowups([]);
+    setFollowupNotes([]);
+    setReminders([]);
+    setImportBatches([]);
+    setImportErrors([]);
+    setCartNgos([]);
+  }, []);
+
+  const requireAuthSession = useCallback(async () => {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data.session?.user) {
+      return {
+        user: null,
+        error:
+          'Active Supabase login required. Please sign out of Demo mode and sign in with your portal account so changes persist to the database.',
+      };
+    }
+    return { user: data.session.user, error: null };
+  }, []);
+
+  // Load all 10 Cart Due tables directly from Supabase (no localStorage primary DB)
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setSyncError(null);
+
     try {
-      // 1. Fetch Cart Due NGOs
-      const { data: dbNgos, error: ngoErr } = await supabase
-        .from('cart_due_ngo_master')
-        .select('*')
-        .order('ngo_name', { ascending: true });
-
-      if (!ngoErr && dbNgos) {
-        setCartNgos(dbNgos);
-        localStorage.setItem(LOCAL_CART_NGOS_KEY, JSON.stringify(dbNgos));
-      } else {
-        const savedNgos = localStorage.getItem(LOCAL_CART_NGOS_KEY);
-        if (savedNgos) {
-          try {
-            setCartNgos(JSON.parse(savedNgos));
-          } catch {
-            setCartNgos([]);
-          }
-        } else {
-          setCartNgos([]);
-        }
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session?.user) {
+        clearState();
+        setSyncError(
+          'Demo session active — Supabase Row Level Security requires a real user sign-in to load and persist Cart Due records.'
+        );
+        setLoading(false);
+        return;
       }
 
-      // 2. Fetch Records
-      const { data: dbRecords, error: recErr } = await supabase
-        .from('cart_due_records')
-        .select('*')
-        .order('record_date', { ascending: false });
+      const [
+        ngoRes,
+        recRes,
+        payRes,
+        advRes,
+        allocRes,
+        folRes,
+        notesRes,
+        remRes,
+        batchRes,
+        errRes,
+      ] = await Promise.all([
+        supabase.from('cart_due_ngo_master').select('*').order('ngo_name', { ascending: true }),
+        supabase.from('cart_due_records').select('*').order('record_date', { ascending: false }),
+        supabase.from('cart_due_payments').select('*').order('created_at', { ascending: false }),
+        supabase.from('cart_due_advance_credits').select('*').order('updated_at', { ascending: false }),
+        supabase.from('cart_due_advance_allocations').select('*').order('created_at', { ascending: false }),
+        supabase.from('cart_due_followups').select('*').order('followup_date', { ascending: false }),
+        supabase.from('cart_due_followup_notes').select('*').order('created_at', { ascending: true }),
+        supabase.from('cart_due_reminders').select('*').order('reminder_time', { ascending: true }),
+        supabase.from('cart_due_import_batches').select('*').order('created_at', { ascending: false }),
+        supabase.from('cart_due_import_errors').select('*').order('created_at', { ascending: false }),
+      ]);
 
-      if (!recErr && dbRecords && dbRecords.length > 0) {
-        setRawRecords(dbRecords);
-        localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(dbRecords));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_RECORDS_KEY);
-        if (saved) {
-          try {
-            setRawRecords(JSON.parse(saved));
-          } catch {
-            setRawRecords([]);
-          }
-        } else {
-          setRawRecords([]);
-        }
+      const errors: string[] = [];
+      if (ngoRes.error) errors.push(`cart_due_ngo_master: ${ngoRes.error.message}`);
+      else setCartNgos((ngoRes.data || []) as CartDueNGO[]);
+
+      if (recRes.error) errors.push(`cart_due_records: ${recRes.error.message}`);
+      else
+        setRawRecords(
+          ((recRes.data || []) as CartDueRecord[]).map(r => ({
+            ...r,
+            original_amount: Number(r.original_amount) || 0,
+            paid_amount: Number(r.paid_amount) || 0,
+            remaining_amount: Number(r.remaining_amount) || 0,
+          }))
+        );
+
+      if (payRes.error) errors.push(`cart_due_payments: ${payRes.error.message}`);
+      else
+        setPayments(
+          ((payRes.data || []) as CartDuePayment[]).map(p => ({
+            ...p,
+            amount: Number(p.amount) || 0,
+          }))
+        );
+
+      if (advRes.error) errors.push(`cart_due_advance_credits: ${advRes.error.message}`);
+      else
+        setAdvanceCredits(
+          ((advRes.data || []) as CartDueAdvanceCredit[]).map(a => ({
+            ...a,
+            total_credit: Number(a.total_credit) || 0,
+            used_credit: Number(a.used_credit) || 0,
+            available_credit: Number(a.available_credit) || 0,
+          }))
+        );
+
+      if (allocRes.error) errors.push(`cart_due_advance_allocations: ${allocRes.error.message}`);
+      else
+        setAdvanceAllocations(
+          ((allocRes.data || []) as CartDueAdvanceAllocation[]).map(al => ({
+            ...al,
+            allocated_amount: Number(al.allocated_amount) || 0,
+          }))
+        );
+
+      if (folRes.error) errors.push(`cart_due_followups: ${folRes.error.message}`);
+      else setFollowups((folRes.data || []) as CartDueFollowup[]);
+
+      if (notesRes.error) errors.push(`cart_due_followup_notes: ${notesRes.error.message}`);
+      else setFollowupNotes((notesRes.data || []) as CartDueFollowupNote[]);
+
+      if (remRes.error) errors.push(`cart_due_reminders: ${remRes.error.message}`);
+      else setReminders((remRes.data || []) as CartDueReminder[]);
+
+      if (batchRes.error) errors.push(`cart_due_import_batches: ${batchRes.error.message}`);
+      else
+        setImportBatches(
+          ((batchRes.data || []) as CartDueImportBatch[]).map(b => ({
+            ...b,
+            total_outstanding_imported: Number(b.total_outstanding_imported) || 0,
+          }))
+        );
+
+      if (errRes.error) errors.push(`cart_due_import_errors: ${errRes.error.message}`);
+      else setImportErrors((errRes.data || []) as CartDueImportError[]);
+
+      if (errors.length > 0) {
+        setSyncError(errors[0]);
       }
-
-      // 3. Fetch Payments
-      const { data: dbPayments, error: payErr } = await supabase
-        .from('cart_due_payments')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (!payErr && dbPayments) {
-        setPayments(dbPayments);
-        localStorage.setItem(LOCAL_CART_PAYMENTS_KEY, JSON.stringify(dbPayments));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_PAYMENTS_KEY);
-        if (saved) {
-          try {
-            setPayments(JSON.parse(saved));
-          } catch {
-            setPayments([]);
-          }
-        }
-      }
-
-      // 4. Fetch Advances
-      const { data: dbAdvances } = await supabase.from('cart_due_advance_credits').select('*');
-      if (dbAdvances) {
-        setAdvanceCredits(dbAdvances);
-        localStorage.setItem(LOCAL_CART_ADVANCES_KEY, JSON.stringify(dbAdvances));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_ADVANCES_KEY);
-        if (saved) {
-          try {
-            setAdvanceCredits(JSON.parse(saved));
-          } catch {
-            setAdvanceCredits([]);
-          }
-        }
-      }
-
-      // 5. Fetch Allocations
-      const { data: dbAlloc } = await supabase.from('cart_due_advance_allocations').select('*');
-      if (dbAlloc) {
-        setAdvanceAllocations(dbAlloc);
-        localStorage.setItem(LOCAL_CART_ALLOCATIONS_KEY, JSON.stringify(dbAlloc));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_ALLOCATIONS_KEY);
-        if (saved) {
-          try {
-            setAdvanceAllocations(JSON.parse(saved));
-          } catch {
-            setAdvanceAllocations([]);
-          }
-        }
-      }
-
-      // 6. Fetch Followups
-      const { data: dbFollowups } = await supabase
-        .from('cart_due_followups')
-        .select('*')
-        .order('followup_date', { ascending: false });
-
-      if (dbFollowups) {
-        setFollowups(dbFollowups);
-        localStorage.setItem(LOCAL_CART_FOLLOWUPS_KEY, JSON.stringify(dbFollowups));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_FOLLOWUPS_KEY);
-        if (saved) {
-          try {
-            setFollowups(JSON.parse(saved));
-          } catch {
-            setFollowups([]);
-          }
-        }
-      }
-
-      // 7. Fetch Batches
-      const { data: dbBatches } = await supabase
-        .from('cart_due_import_batches')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (dbBatches) {
-        setImportBatches(dbBatches);
-        localStorage.setItem(LOCAL_CART_BATCHES_KEY, JSON.stringify(dbBatches));
-      } else {
-        const saved = localStorage.getItem(LOCAL_CART_BATCHES_KEY);
-        if (saved) {
-          try {
-            setImportBatches(JSON.parse(saved));
-          } catch {
-            setImportBatches([]);
-          }
-        }
-      }
-    } catch {
-      // Local fallback
-      const savedRecs = localStorage.getItem(LOCAL_CART_RECORDS_KEY);
-      if (savedRecs) {
-        try {
-          setRawRecords(JSON.parse(savedRecs));
-        } catch {
-          setRawRecords([]);
-        }
-      }
+    } catch (err: unknown) {
+      setSyncError(err instanceof Error ? err.message : 'Failed to load Cart Due data from Supabase');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [clearState]);
 
   useEffect(() => {
     fetchData();
-  }, [fetchData]);
+  }, [fetchData, session?.user?.id]);
 
   const resetFilters = () => setFilters(initialFilters);
 
@@ -324,37 +357,86 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return map;
   }, [cartNgos]);
 
-  // Dynamic automatic classification:
-  // - Missing / blank client_id -> UNCLASSIFIED
-  // - Exact normalized match against active Cart Due NGO Master -> NGO
-  // - Otherwise -> NORMAL
+  const classifyClientId = useCallback(
+    (clientId: string | null | undefined, ngoList: CartDueNGO[] = cartNgos): { client_type: CartDueClientCategory; ngo_name: string | null } => {
+      const cleanId = (clientId || '').trim();
+      if (!cleanId) {
+        return { client_type: 'UNCLASSIFIED', ngo_name: null };
+      }
+      const norm = cleanId.toUpperCase();
+      const matched = ngoList.find(
+        n => n.status === 'ACTIVE' && n.client_id && n.client_id.trim().toUpperCase() === norm
+      );
+      if (matched) {
+        return { client_type: 'NGO', ngo_name: matched.ngo_name };
+      }
+      return { client_type: 'NORMAL', ngo_name: null };
+    },
+    [cartNgos]
+  );
+
+  // Persist NGO classification updates back to cart_due_records in Supabase
+  const syncRecordClassificationForNgos = useCallback(
+    async (affectedNormClientIds: Set<string>, nextNgoList: CartDueNGO[]) => {
+      if (affectedNormClientIds.size === 0) return;
+
+      const recordsToSync = rawRecords.filter(r =>
+        affectedNormClientIds.has((r.client_id || '').trim().toUpperCase())
+      );
+
+      const updatesByBucket = new Map<string, { client_type: CartDueClientCategory; ngo_name: string | null; ids: string[] }>();
+      recordsToSync.forEach(r => {
+        const cls = classifyClientId(r.client_id, nextNgoList);
+        if (r.client_type !== cls.client_type || (r.ngo_name || null) !== cls.ngo_name) {
+          const bucketKey = `${cls.client_type}___${cls.ngo_name || ''}`;
+          if (!updatesByBucket.has(bucketKey)) {
+            updatesByBucket.set(bucketKey, { ...cls, ids: [] });
+          }
+          updatesByBucket.get(bucketKey)!.ids.push(r.id);
+        }
+      });
+
+      for (const bucket of updatesByBucket.values()) {
+        const { error } = await supabase
+          .from('cart_due_records')
+          .update({
+            client_type: bucket.client_type,
+            ngo_name: bucket.ngo_name,
+            updated_at: new Date().toISOString(),
+          })
+          .in('id', bucket.ids);
+
+        if (error) {
+          console.error('Failed to persist record NGO classification:', error.message);
+        }
+      }
+
+      setRawRecords(prev =>
+        prev.map(r => {
+          if (!affectedNormClientIds.has((r.client_id || '').trim().toUpperCase())) return r;
+          const cls = classifyClientId(r.client_id, nextNgoList);
+          return { ...r, client_type: cls.client_type, ngo_name: cls.ngo_name };
+        })
+      );
+    },
+    [rawRecords, classifyClientId]
+  );
+
+  // Dynamic automatic classification view on top of DB records
   const records = useMemo<CartDueRecord[]>(() => {
     return rawRecords.map(r => {
       const rawId = (r.client_id || '').trim();
       if (!rawId) {
-        return {
-          ...r,
-          client_type: 'UNCLASSIFIED',
-          ngo_name: null,
-        };
+        return { ...r, client_type: 'UNCLASSIFIED', ngo_name: null };
       }
       const matchedNgo = activeCartNgoMap.get(rawId.toUpperCase());
       if (matchedNgo) {
-        return {
-          ...r,
-          client_type: 'NGO',
-          ngo_name: matchedNgo.ngo_name,
-        };
+        return { ...r, client_type: 'NGO', ngo_name: matchedNgo.ngo_name };
       }
-      return {
-        ...r,
-        client_type: 'NORMAL',
-        ngo_name: null,
-      };
+      return { ...r, client_type: 'NORMAL', ngo_name: null };
     });
   }, [rawRecords, activeCartNgoMap]);
 
-  // Available Providers and Clients
   const availableProviders = useMemo(() => {
     return Array.from(new Set(records.map(r => r.provider_name).filter(Boolean))).sort();
   }, [records]);
@@ -371,19 +453,16 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [records]);
 
-  // Global Filtering for Cart Due
   const filteredRecords = useMemo(() => {
     const today = new Date();
 
     return records.filter(rec => {
-      // Category tab filtering: 'all' | 'ngo' | 'normal' | 'unclassified'
       if (filters.clientType && filters.clientType !== 'all') {
         if (filters.clientType === 'ngo' && rec.client_type !== 'NGO') return false;
         if (filters.clientType === 'normal' && rec.client_type !== 'NORMAL') return false;
         if (filters.clientType === 'unclassified' && rec.client_type !== 'UNCLASSIFIED') return false;
       }
 
-      // Search
       if (filters.search) {
         const q = filters.search.toLowerCase();
         const match =
@@ -394,29 +473,24 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (!match) return false;
       }
 
-      // Client ID Search
       if (filters.clientIdSearch) {
         const qId = filters.clientIdSearch.trim().toLowerCase();
         if (!rec.client_id.toLowerCase().includes(qId)) return false;
       }
 
-      // Provider Search
       if (filters.providerSearch) {
         const qP = filters.providerSearch.trim().toLowerCase();
         if (!rec.provider_name.toLowerCase().includes(qP)) return false;
       }
 
-      // Providers list
       if (filters.providers.length > 0 && !filters.providers.includes(rec.provider_name)) {
         return false;
       }
 
-      // Statuses
       if (filters.statuses.length > 0 && !filters.statuses.includes(rec.status)) {
         return false;
       }
 
-      // Date presets
       if (filters.datePreset !== 'all' && rec.record_date) {
         try {
           const recDate = parseISO(rec.record_date);
@@ -446,11 +520,10 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
             if (filters.endDate && rec.record_date > filters.endDate) return false;
           }
         } catch {
-          // ignore date parse err
+          // ignore invalid date
         }
       }
 
-      // Amount thresholds
       if (filters.minAmount !== undefined && rec.remaining_amount < filters.minAmount) {
         return false;
       }
@@ -462,7 +535,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [records, filters]);
 
-  // Dynamic category mapping for followups
   const categorizedFollowups = useMemo<CartDueFollowup[]>(() => {
     return followups.map(f => {
       const rawId = (f.client_id || '').trim();
@@ -470,14 +542,10 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (rawId) {
         cat = activeCartNgoMap.has(rawId.toUpperCase()) ? 'NGO' : 'NORMAL';
       }
-      return {
-        ...f,
-        client_type: cat,
-      };
+      return { ...f, client_type: cat };
     });
   }, [followups, activeCartNgoMap]);
 
-  // Follow-up Pipeline Subsets
   const { allFollowups, todayFollowups, upcomingFollowups, overdueFollowups, completedFollowups } =
     useMemo(() => {
       const todayDate = startOfDay(new Date());
@@ -522,8 +590,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
     }, [categorizedFollowups]);
 
-  // Primary Cart Due Total Outstanding & Category Partition
-  // Strict rule: Total Cart Due Outstanding = NGO Outstanding + Normal Client Outstanding + Unclassified Outstanding
   const {
     totalCartOutstanding,
     totalCartNgoOutstanding,
@@ -561,10 +627,10 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     return {
-      totalCartOutstanding: total,
-      totalCartNgoOutstanding: ngoOut,
-      totalNormalClientOutstanding: normalOut,
-      totalUnclassifiedOutstanding: unclassifiedOut,
+      totalCartOutstanding: round2(total),
+      totalCartNgoOutstanding: round2(ngoOut),
+      totalNormalClientOutstanding: round2(normalOut),
+      totalUnclassifiedOutstanding: round2(unclassifiedOut),
       ngoClientCount: ngoClients.size,
       normalClientCount: normalClients.size,
       unclassifiedClientCount: unclassifiedClients.size,
@@ -585,7 +651,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const todayFollowupsCount = todayFollowups.length;
   const overdueFollowupsCount = overdueFollowups.length;
 
-  // Categorized Payments
   const categorizedPayments = useMemo<CartDuePayment[]>(() => {
     return payments.map(p => {
       const rawId = (p.client_id || '').trim();
@@ -593,26 +658,28 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (rawId) {
         cat = activeCartNgoMap.has(rawId.toUpperCase()) ? 'NGO' : 'NORMAL';
       }
-      return {
-        ...p,
-        client_type: cat,
-      };
+      return { ...p, client_type: cat };
     });
   }, [payments, activeCartNgoMap]);
 
+  // Prevent double-counting: exclude internal 'Advance Credit' allocations since cash was already counted upon receipt/deposit
   const totalCollectionReceived = useMemo(() => {
-    return payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    return round2(
+      payments
+        .filter(p => p.payment_method !== 'Advance Credit')
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
   }, [payments]);
 
   const availableAdvanceCredit = useMemo(() => {
-    return advanceCredits.reduce((sum, a) => sum + (Number(a.available_credit) || 0), 0);
+    return round2(advanceCredits.reduce((sum, a) => sum + (Number(a.available_credit) || 0), 0));
   }, [advanceCredits]);
 
-  // Client Summaries with client_type and ngo_name
   const clientSummaries = useMemo<CartDueClientSummary[]>(() => {
     const map = new Map<
       string,
       {
+        client_id_display: string;
         client_name: string;
         client_type: CartDueClientCategory;
         ngo_name?: string | null;
@@ -627,11 +694,12 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     >();
 
     records.forEach(r => {
-      const key = (r.client_id || '').trim().toUpperCase();
-      if (!key) return;
+      const cleanId = (r.client_id || '').trim();
+      const key = cleanId ? cleanId.toUpperCase() : `UNCLASSIFIED:${r.client_name.trim().toUpperCase()}`;
 
       if (!map.has(key)) {
         map.set(key, {
+          client_id_display: cleanId,
           client_name: r.client_name,
           client_type: r.client_type || 'NORMAL',
           ngo_name: r.ngo_name,
@@ -657,7 +725,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const creditMap = new Map<string, number>();
     advanceCredits.forEach(a => {
-      creditMap.set(a.client_id.trim().toUpperCase(), a.available_credit);
+      creditMap.set(a.client_id.trim().toUpperCase(), Number(a.available_credit) || 0);
     });
 
     const followupStatusMap = new Map<string, { status: 'Overdue' | 'Today' | 'Upcoming' | 'None'; lastDate?: string }>();
@@ -679,17 +747,17 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     const result: CartDueClientSummary[] = [];
-    map.forEach((data, client_id) => {
-      const followupInfo = followupStatusMap.get(client_id);
+    map.forEach((data, key) => {
+      const followupInfo = followupStatusMap.get(key);
       result.push({
-        client_id,
+        client_id: data.client_id_display,
         client_name: data.client_name,
         client_type: data.client_type,
         ngo_name: data.ngo_name,
-        total_original_due: data.total_original_due,
-        total_paid: data.total_paid,
-        remaining_due: data.remaining_due,
-        available_advance_credit: creditMap.get(client_id) || 0,
+        total_original_due: round2(data.total_original_due),
+        total_paid: round2(data.total_paid),
+        remaining_due: round2(data.remaining_due),
+        available_advance_credit: creditMap.get(key) || 0,
         record_count: data.record_count,
         open_records_count: data.open_records_count,
         providers: Array.from(data.providers),
@@ -702,7 +770,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return result.sort((a, b) => b.remaining_due - a.remaining_due);
   }, [records, advanceCredits, followups, overdueFollowups, todayFollowups, upcomingFollowups]);
 
-  // Provider Summaries with NGO vs Normal breakdown
   const providerSummaries = useMemo<CartDueProviderSummary[]>(() => {
     const map = new Map<
       string,
@@ -753,11 +820,11 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       result.push({
         provider_name,
         total_records: data.total_records,
-        total_original_amount: data.total_original_amount,
-        total_paid: data.total_paid,
-        total_outstanding: data.total_outstanding,
-        ngo_outstanding: data.ngo_outstanding,
-        normal_outstanding: data.normal_outstanding,
+        total_original_amount: round2(data.total_original_amount),
+        total_paid: round2(data.total_paid),
+        total_outstanding: round2(data.total_outstanding),
+        ngo_outstanding: round2(data.ngo_outstanding),
+        normal_outstanding: round2(data.normal_outstanding),
         unique_clients: data.clients.size,
         collection_rate: Math.round(collection_rate * 10) / 10,
       });
@@ -766,7 +833,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return result.sort((a, b) => b.total_outstanding - a.total_outstanding);
   }, [records]);
 
-  // Cart Due NGO Analytics Summaries for each registered NGO
   const cartNgoSummaries = useMemo<CartDueNgoAnalyticsSummary[]>(() => {
     return cartNgos.map(ngo => {
       const normId = ngo.client_id.trim().toUpperCase();
@@ -792,9 +858,9 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         id: ngo.id,
         ngo_name: ngo.ngo_name,
         client_id: ngo.client_id,
-        total_outstanding: totalOutstanding,
-        total_original_amount: totalOriginal,
-        total_paid: totalPaid,
+        total_outstanding: round2(totalOutstanding),
+        total_original_amount: round2(totalOriginal),
+        total_paid: round2(totalPaid),
         record_count: matchedRecords.length,
         open_record_count: openCount,
         providers: Array.from(providers),
@@ -803,7 +869,6 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [cartNgos, records]);
 
-  // Daily Trends
   const dailyTrends = useMemo(() => {
     const map = new Map<string, { amount: number; count: number }>();
     records.forEach(r => {
@@ -816,16 +881,15 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     return Array.from(map.entries())
-      .map(([date, data]) => ({ date, ...data }))
+      .map(([date, data]) => ({ date, amount: round2(data.amount), count: data.count }))
       .sort((a, b) => a.date.localeCompare(b.date));
   }, [records]);
 
-  // Monthly Trends
   const monthlyTrends = useMemo(() => {
     const map = new Map<string, { amount: number; count: number }>();
     records.forEach(r => {
       if (!r.record_date) return;
-      const m = r.record_date.substring(0, 7); // YYYY-MM
+      const m = r.record_date.substring(0, 7);
       if (!map.has(m)) map.set(m, { amount: 0, count: 0 });
       const cur = map.get(m)!;
       cur.amount += Number(r.original_amount) || 0;
@@ -833,16 +897,12 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     return Array.from(map.entries())
-      .map(([month, data]) => ({ month, ...data }))
+      .map(([month, data]) => ({ month, amount: round2(data.amount), count: data.count }))
       .sort((a, b) => a.month.localeCompare(b.month));
   }, [records]);
 
-  // Top 10 Outstanding Clients
-  const topClients = useMemo(() => {
-    return clientSummaries.slice(0, 10);
-  }, [clientSummaries]);
+  const topClients = useMemo(() => clientSummaries.slice(0, 10), [clientSummaries]);
 
-  // Follow-up Status Distribution
   const followupStatusDistribution = useMemo(() => {
     return [
       { status: "Today's Calls", count: todayFollowups.length, color: '#3B82F6' },
@@ -853,19 +913,153 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [todayFollowups, overdueFollowups, upcomingFollowups, completedFollowups]);
 
   // ==========================================
+  // CART DUE RECORD CRUD ACTIONS
+  // ==========================================
+
+  const addCartDueRecord: CartDueContextType['addCartDueRecord'] = async params => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const cleanClientId = (params.client_id || '').trim();
+    const cleanClientName = (params.client_name || '').trim();
+    const cleanProvider = (params.provider_name || '').trim();
+    const origAmount = round2(params.original_amount);
+
+    if (!cleanClientName || !cleanProvider || !params.record_date) {
+      return { success: false, error: 'Client Name, Provider Name, and Record Date are required.' };
+    }
+    if (isNaN(origAmount) || origAmount < 0) {
+      return { success: false, error: 'Original amount cannot be negative.' };
+    }
+
+    const cls = classifyClientId(cleanClientId);
+    const payload = {
+      id: crypto.randomUUID(),
+      sr_no: params.sr_no?.trim() || null,
+      client_id: cleanClientId,
+      client_name: cleanClientName,
+      client_type: cls.client_type,
+      ngo_name: cls.ngo_name,
+      provider_name: cleanProvider,
+      record_date: params.record_date,
+      original_amount: origAmount,
+      paid_amount: 0,
+      remaining_amount: origAmount,
+      status: (origAmount === 0 ? 'Paid' : 'Unpaid') as CartDueRecordStatus,
+      notes: params.notes?.trim() || null,
+    };
+
+    const { data, error } = await supabase
+      .from('cart_due_records')
+      .insert([payload])
+      .select()
+      .single();
+
+    if (error || !data) {
+      const msg = error?.message || 'Failed to save Cart Due record to Supabase.';
+      setSyncError(msg);
+      return { success: false, error: msg };
+    }
+
+    const saved: CartDueRecord = {
+      ...(data as CartDueRecord),
+      original_amount: Number(data.original_amount) || 0,
+      paid_amount: Number(data.paid_amount) || 0,
+      remaining_amount: Number(data.remaining_amount) || 0,
+    };
+
+    setRawRecords(prev => [saved, ...prev]);
+    return { success: true, record: saved };
+  };
+
+  const updateCartDueRecord: CartDueContextType['updateCartDueRecord'] = async (id, updates) => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const target = rawRecords.find(r => r.id === id);
+    if (!target) return { success: false, error: 'Cart Due record not found.' };
+
+    const nextClientId = updates.client_id !== undefined ? updates.client_id.trim() : target.client_id;
+    const nextOriginal =
+      updates.original_amount !== undefined ? round2(updates.original_amount) : target.original_amount;
+    if (nextOriginal < target.paid_amount) {
+      return {
+        success: false,
+        error: `Original amount cannot be less than already paid amount (₹${target.paid_amount}).`,
+      };
+    }
+
+    const nextRemaining = round2(Math.max(0, nextOriginal - target.paid_amount));
+    const nextStatus: CartDueRecordStatus =
+      nextRemaining === 0 ? 'Paid' : target.paid_amount > 0 ? 'Partial' : 'Unpaid';
+    const cls = classifyClientId(nextClientId);
+
+    const dbPatch = {
+      sr_no: updates.sr_no !== undefined ? updates.sr_no : target.sr_no,
+      client_id: nextClientId,
+      client_name: updates.client_name !== undefined ? updates.client_name.trim() : target.client_name,
+      client_type: cls.client_type,
+      ngo_name: cls.ngo_name,
+      provider_name: updates.provider_name !== undefined ? updates.provider_name.trim() : target.provider_name,
+      record_date: updates.record_date !== undefined ? updates.record_date : target.record_date,
+      original_amount: nextOriginal,
+      remaining_amount: nextRemaining,
+      status: nextStatus,
+      notes: updates.notes !== undefined ? updates.notes : target.notes,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase
+      .from('cart_due_records')
+      .update(dbPatch)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error || !data) {
+      const msg = error?.message || 'Failed to update Cart Due record.';
+      setSyncError(msg);
+      return { success: false, error: msg };
+    }
+
+    const saved: CartDueRecord = {
+      ...(data as CartDueRecord),
+      original_amount: Number(data.original_amount) || 0,
+      paid_amount: Number(data.paid_amount) || 0,
+      remaining_amount: Number(data.remaining_amount) || 0,
+    };
+
+    setRawRecords(prev => prev.map(r => (r.id === id ? saved : r)));
+    return { success: true };
+  };
+
+  const deleteCartDueRecord = async (id: string) => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const { error } = await supabase.from('cart_due_records').delete().eq('id', id);
+    if (error) {
+      setSyncError(error.message);
+      return { success: false, error: error.message };
+    }
+
+    setRawRecords(prev => prev.filter(r => r.id !== id));
+    return { success: true };
+  };
+
+  // ==========================================
   // CART DUE NGO MASTER CRUD ACTIONS
   // ==========================================
 
   const addCartNgo = async (
     ngoData: Omit<CartDueNGO, 'id' | 'created_at' | 'updated_at'>
   ): Promise<{ success: boolean; error?: string }> => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
     const cleanClientId = (ngoData.client_id || '').trim();
-    if (!cleanClientId) {
-      return { success: false, error: 'Client ID is required' };
-    }
-    if (!ngoData.ngo_name.trim()) {
-      return { success: false, error: 'NGO Name is required' };
-    }
+    if (!cleanClientId) return { success: false, error: 'Client ID is required' };
+    if (!ngoData.ngo_name.trim()) return { success: false, error: 'NGO Name is required' };
 
     const normKey = cleanClientId.toUpperCase();
     const duplicate = cartNgos.some(n => n.client_id.trim().toUpperCase() === normKey);
@@ -875,23 +1069,27 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const newNgo: CartDueNGO = {
       ...ngoData,
-      client_id: cleanClientId, // Preserves leading zeros as TEXT
+      client_id: cleanClientId,
+      ngo_name: ngoData.ngo_name.trim(),
       id: crypto.randomUUID(),
       status: ngoData.status || 'ACTIVE',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
 
-    try {
-      await supabase.from('cart_due_ngo_master').insert([newNgo]);
-    } catch (err) {
-      console.warn('Supabase cart_due_ngo_master fallback:', err);
+    const { data, error } = await supabase
+      .from('cart_due_ngo_master')
+      .insert([newNgo])
+      .select()
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Failed to save Cart Due NGO to Supabase.' };
     }
 
-    const next = [newNgo, ...cartNgos];
-    setCartNgos(next);
-    localStorage.setItem(LOCAL_CART_NGOS_KEY, JSON.stringify(next));
-
+    const nextNgos = [data as CartDueNGO, ...cartNgos];
+    setCartNgos(nextNgos);
+    await syncRecordClassificationForNgos(new Set([normKey]), nextNgos);
     return { success: true };
   };
 
@@ -899,71 +1097,77 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     id: string,
     updates: Partial<CartDueNGO>
   ): Promise<{ success: boolean; error?: string }> => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
     const target = cartNgos.find(n => n.id === id);
     if (!target) return { success: false, error: 'Cart Due NGO not found' };
 
-    if (updates.client_id !== undefined) {
-      const cleanClientId = updates.client_id.trim();
-      if (!cleanClientId) {
-        return { success: false, error: 'Client ID cannot be empty' };
-      }
+    const nextUpdates = { ...updates };
+    if (nextUpdates.client_id !== undefined) {
+      const cleanClientId = nextUpdates.client_id.trim();
+      if (!cleanClientId) return { success: false, error: 'Client ID cannot be empty' };
       const normKey = cleanClientId.toUpperCase();
-      const duplicate = cartNgos.some(
-        n => n.id !== id && n.client_id.trim().toUpperCase() === normKey
-      );
+      const duplicate = cartNgos.some(n => n.id !== id && n.client_id.trim().toUpperCase() === normKey);
       if (duplicate) {
         return { success: false, error: `Client ID "${cleanClientId}" already in use by another NGO` };
       }
-      updates.client_id = cleanClientId;
+      nextUpdates.client_id = cleanClientId;
     }
 
-    const updated: CartDueNGO = {
-      ...target,
-      ...updates,
-      updated_at: new Date().toISOString(),
-    };
+    const { data, error } = await supabase
+      .from('cart_due_ngo_master')
+      .update({ ...nextUpdates, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
 
-    try {
-      await supabase.from('cart_due_ngo_master').update(updates).eq('id', id);
-    } catch {
-      // ignore
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Failed to update Cart Due NGO.' };
     }
 
-    const next = cartNgos.map(n => (n.id === id ? updated : n));
-    setCartNgos(next);
-    localStorage.setItem(LOCAL_CART_NGOS_KEY, JSON.stringify(next));
+    const updatedNgo = data as CartDueNGO;
+    const nextNgos = cartNgos.map(n => (n.id === id ? updatedNgo : n));
+    setCartNgos(nextNgos);
 
+    const affected = new Set([target.client_id.trim().toUpperCase(), updatedNgo.client_id.trim().toUpperCase()]);
+    await syncRecordClassificationForNgos(affected, nextNgos);
     return { success: true };
   };
 
   const toggleCartNgoStatus = async (id: string) => {
     const target = cartNgos.find(n => n.id === id);
-    if (!target) return;
-
+    if (!target) return { success: false, error: 'NGO not found' };
     const nextStatus = target.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
-    await updateCartNgo(id, { status: nextStatus });
+    return updateCartNgo(id, { status: nextStatus });
   };
 
   const deleteCartNgo = async (id: string) => {
-    try {
-      await supabase.from('cart_due_ngo_master').delete().eq('id', id);
-    } catch {
-      // ignore
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const target = cartNgos.find(n => n.id === id);
+    const { error } = await supabase.from('cart_due_ngo_master').delete().eq('id', id);
+    if (error) {
+      setSyncError(error.message);
+      return { success: false, error: error.message };
     }
 
-    const next = cartNgos.filter(n => n.id !== id);
-    setCartNgos(next);
-    localStorage.setItem(LOCAL_CART_NGOS_KEY, JSON.stringify(next));
+    const nextNgos = cartNgos.filter(n => n.id !== id);
+    setCartNgos(nextNgos);
+    if (target) {
+      await syncRecordClassificationForNgos(new Set([target.client_id.trim().toUpperCase()]), nextNgos);
+    }
+    return { success: true };
   };
 
-  // Copy or sync NGOs from the regular Dues NGO Master
   const copyFromDuesNgoMaster = async (
     duesNgos: NGO[]
-  ): Promise<{ importedCount: number; skippedCount: number }> => {
-    const existingNormIds = new Set(
-      cartNgos.map(n => n.client_id.trim().toUpperCase())
-    );
+  ): Promise<{ importedCount: number; skippedCount: number; error?: string }> => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { importedCount: 0, skippedCount: duesNgos.length, error: authErr };
 
+    const existingNormIds = new Set(cartNgos.map(n => n.client_id.trim().toUpperCase()));
     const toImport: CartDueNGO[] = [];
     let skipped = 0;
 
@@ -995,63 +1199,138 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
 
     if (toImport.length > 0) {
-      try {
-        await supabase.from('cart_due_ngo_master').insert(toImport);
-      } catch (err) {
-        console.warn('Supabase cart_due_ngo_master copy error:', err);
+      const { data, error } = await supabase.from('cart_due_ngo_master').insert(toImport).select();
+      if (error) {
+        return { importedCount: 0, skippedCount: skipped, error: error.message };
       }
 
-      const next = [...toImport, ...cartNgos];
-      setCartNgos(next);
-      localStorage.setItem(LOCAL_CART_NGOS_KEY, JSON.stringify(next));
+      const inserted = (data || toImport) as CartDueNGO[];
+      const nextNgos = [...inserted, ...cartNgos];
+      setCartNgos(nextNgos);
+      const affected = new Set(inserted.map(n => n.client_id.trim().toUpperCase()));
+      await syncRecordClassificationForNgos(affected, nextNgos);
     }
 
     return { importedCount: toImport.length, skippedCount: skipped };
   };
 
   // ==========================================
-  // PAYMENT & ADVANCE CREDIT ACTIONS
+  // TRANSACTION-SAFE PAYMENT & ADVANCE ACTIONS
   // ==========================================
 
-  const recordPayment = async (params: {
-    recordId: string;
-    amount: number;
-    paymentMethod: CartDuePaymentMethod;
-    referenceNo?: string;
-    notes?: string;
-  }) => {
-    const target = rawRecords.find(r => r.id === params.recordId);
-    if (!target) return { success: false, error: 'Cart Due record not found.' };
+  const recordPayment: CartDueContextType['recordPayment'] = async params => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
 
-    const paymentAmount = Number(params.amount);
+    const paymentAmount = round2(params.amount);
     if (isNaN(paymentAmount) || paymentAmount <= 0) {
       return { success: false, error: 'Payment amount must be greater than zero.' };
     }
 
-    const currentRemaining = Number(target.remaining_amount);
-    let amountAllocatedToDue = paymentAmount;
-    let excessAmount = 0;
-    let isExcess = false;
+    const idempotencyKey = params.idempotencyKey || crypto.randomUUID();
 
-    if (paymentAmount > currentRemaining) {
-      amountAllocatedToDue = currentRemaining;
-      excessAmount = paymentAmount - currentRemaining;
-      isExcess = true;
+    // Try atomic PostgreSQL RPC first
+    const { data: rpcData, error: rpcError } = await supabase.rpc('cart_due_record_payment', {
+      p_record_id: params.recordId,
+      p_amount: paymentAmount,
+      p_payment_method: params.paymentMethod,
+      p_reference_no: params.referenceNo || null,
+      p_notes: params.notes || null,
+      p_idempotency_key: idempotencyKey,
+    });
+
+    if (!rpcError && rpcData) {
+      const updatedRec = rpcData.record as CartDueRecord;
+      const newPayment = rpcData.payment as CartDuePayment;
+      const updatedAdv = rpcData.advance_credit as CartDueAdvanceCredit | null;
+
+      if (updatedRec) {
+        setRawRecords(prev =>
+          prev.map(r =>
+            r.id === updatedRec.id
+              ? {
+                  ...updatedRec,
+                  original_amount: Number(updatedRec.original_amount) || 0,
+                  paid_amount: Number(updatedRec.paid_amount) || 0,
+                  remaining_amount: Number(updatedRec.remaining_amount) || 0,
+                }
+              : r
+          )
+        );
+      }
+
+      if (newPayment && !rpcData.duplicate) {
+        setPayments(prev => [
+          { ...newPayment, amount: Number(newPayment.amount) || 0 },
+          ...prev,
+        ]);
+      }
+
+      if (updatedAdv) {
+        const normalizedAdv: CartDueAdvanceCredit = {
+          ...updatedAdv,
+          total_credit: Number(updatedAdv.total_credit) || 0,
+          used_credit: Number(updatedAdv.used_credit) || 0,
+          available_credit: Number(updatedAdv.available_credit) || 0,
+        };
+        setAdvanceCredits(prev => {
+          const idx = prev.findIndex(a => a.id === normalizedAdv.id);
+          if (idx >= 0) {
+            return prev.map(a => (a.id === normalizedAdv.id ? normalizedAdv : a));
+          }
+          return [normalizedAdv, ...prev];
+        });
+      }
+
+      return {
+        success: true,
+        isExcess: Boolean(rpcData.is_excess),
+        excessAmount: Number(rpcData.excess_amount) || 0,
+      };
     }
 
-    const nextPaid = (Number(target.paid_amount) || 0) + amountAllocatedToDue;
-    const nextRemaining = Math.max(0, currentRemaining - amountAllocatedToDue);
+    // If RPC exists and returned a real domain/SQL error, surface it cleanly
+    if (rpcError && !isRpcMissingError(rpcError)) {
+      return { success: false, error: rpcError.message };
+    }
+
+    // Optimistic-concurrency fallback ONLY if RPC function hasn't been installed yet in Supabase SQL Editor
+    const target = rawRecords.find(r => r.id === params.recordId);
+    if (!target) return { success: false, error: 'Cart Due record not found.' };
+
+    const currentRemaining = round2(target.remaining_amount);
+    const amountAllocatedToDue = Math.min(paymentAmount, currentRemaining);
+    const excessAmount = round2(Math.max(0, paymentAmount - currentRemaining));
+    const isExcess = excessAmount > 0;
+
+    const nextPaid = round2(target.paid_amount + amountAllocatedToDue);
+    const nextRemaining = round2(Math.max(0, currentRemaining - amountAllocatedToDue));
     const nextStatus: CartDueRecordStatus = nextRemaining === 0 ? 'Paid' : 'Partial';
 
-    const updatedRecord: CartDueRecord = {
-      ...target,
-      paid_amount: nextPaid,
-      remaining_amount: nextRemaining,
-      status: nextStatus,
-      updated_at: new Date().toISOString(),
-    };
+    const { data: updatedRows, error: recUpdateErr } = await supabase
+      .from('cart_due_records')
+      .update({
+        paid_amount: nextPaid,
+        remaining_amount: nextRemaining,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', target.id)
+      .eq('remaining_amount', target.remaining_amount)
+      .select();
 
-    const newPayment: CartDuePayment = {
+    if (recUpdateErr) {
+      return { success: false, error: recUpdateErr.message };
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      await fetchData();
+      return {
+        success: false,
+        error: 'Record balance changed concurrently. Ledger refreshed — please verify and retry.',
+      };
+    }
+
+    const newPaymentPayload = {
       id: crypto.randomUUID(),
       record_id: target.id,
       client_id: target.client_id,
@@ -1059,371 +1338,570 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
       amount: paymentAmount,
       payment_date: new Date().toISOString().split('T')[0],
       payment_method: params.paymentMethod,
-      reference_no: params.referenceNo,
-      notes: params.notes,
+      reference_no: params.referenceNo || null,
+      notes: params.notes || null,
       is_advance_excess: isExcess,
-      created_at: new Date().toISOString(),
     };
 
-    // Update in Supabase
-    try {
-      await supabase
-        .from('cart_due_records')
-        .update({
-          paid_amount: nextPaid,
-          remaining_amount: nextRemaining,
-          status: nextStatus,
-          updated_at: updatedRecord.updated_at,
-        })
-        .eq('id', target.id);
+    const { data: payData, error: payErr } = await supabase
+      .from('cart_due_payments')
+      .insert([newPaymentPayload])
+      .select()
+      .single();
 
-      await supabase.from('cart_due_payments').insert([newPayment]);
-    } catch (err) {
-      console.warn('Supabase cart_due_payments fallback:', err);
+    if (payErr || !payData) {
+      await fetchData();
+      return { success: false, error: payErr?.message || 'Failed to record payment transaction.' };
     }
 
-    // Handle excess advance credit (Hold excess as client advance credit for manual allocation)
-    let updatedAdvances = [...advanceCredits];
     if (isExcess && excessAmount > 0) {
-      const clientKey = target.client_id.trim().toUpperCase();
-      const existingAdvIndex = updatedAdvances.findIndex(
-        a => a.client_id.trim().toUpperCase() === clientKey
-      );
+      const cleanClientId = target.client_id.trim();
+      const { data: existingAdv } = await supabase
+        .from('cart_due_advance_credits')
+        .select('*')
+        .eq('client_id', cleanClientId)
+        .maybeSingle();
 
-      if (existingAdvIndex >= 0) {
-        const cur = updatedAdvances[existingAdvIndex];
-        const nextCredit: CartDueAdvanceCredit = {
-          ...cur,
-          total_credit: cur.total_credit + excessAmount,
-          available_credit: cur.available_credit + excessAmount,
-          updated_at: new Date().toISOString(),
-        };
-        updatedAdvances[existingAdvIndex] = nextCredit;
+      if (existingAdv) {
+        const { data: advUpd, error: advErr } = await supabase
+          .from('cart_due_advance_credits')
+          .update({
+            total_credit: round2(Number(existingAdv.total_credit) + excessAmount),
+            available_credit: round2(Number(existingAdv.available_credit) + excessAmount),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', existingAdv.id)
+          .select()
+          .single();
 
-        try {
-          await supabase
-            .from('cart_due_advance_credits')
-            .update({
-              total_credit: nextCredit.total_credit,
-              available_credit: nextCredit.available_credit,
-              updated_at: nextCredit.updated_at,
-            })
-            .eq('id', cur.id);
-        } catch {
-          // ignore
+        if (advErr) {
+          return { success: false, error: advErr.message };
+        }
+        if (advUpd) {
+          setAdvanceCredits(prev =>
+            prev.map(a => (a.id === advUpd.id ? (advUpd as CartDueAdvanceCredit) : a))
+          );
         }
       } else {
-        const newAdv: CartDueAdvanceCredit = {
-          id: crypto.randomUUID(),
-          client_id: target.client_id,
-          client_name: target.client_name,
-          total_credit: excessAmount,
-          used_credit: 0,
-          available_credit: excessAmount,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        updatedAdvances.push(newAdv);
+        const { data: advIns, error: advErr } = await supabase
+          .from('cart_due_advance_credits')
+          .insert([
+            {
+              id: crypto.randomUUID(),
+              client_id: cleanClientId,
+              client_name: target.client_name,
+              total_credit: excessAmount,
+              used_credit: 0,
+              available_credit: excessAmount,
+            },
+          ])
+          .select()
+          .single();
 
-        try {
-          await supabase.from('cart_due_advance_credits').insert([newAdv]);
-        } catch {
-          // ignore
+        if (advErr) {
+          return { success: false, error: advErr.message };
+        }
+        if (advIns) {
+          setAdvanceCredits(prev => [advIns as CartDueAdvanceCredit, ...prev]);
         }
       }
-
-      setAdvanceCredits(updatedAdvances);
-      localStorage.setItem(LOCAL_CART_ADVANCES_KEY, JSON.stringify(updatedAdvances));
     }
 
-    // Update Records State
-    const nextRecords = rawRecords.map(r => (r.id === target.id ? updatedRecord : r));
-    setRawRecords(nextRecords);
-    localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(nextRecords));
-
-    // Update Payments State
-    const nextPayments = [newPayment, ...payments];
-    setPayments(nextPayments);
-    localStorage.setItem(LOCAL_CART_PAYMENTS_KEY, JSON.stringify(nextPayments));
+    const savedRec = updatedRows[0] as CartDueRecord;
+    setRawRecords(prev =>
+      prev.map(r =>
+        r.id === savedRec.id
+          ? {
+              ...savedRec,
+              original_amount: Number(savedRec.original_amount) || 0,
+              paid_amount: Number(savedRec.paid_amount) || 0,
+              remaining_amount: Number(savedRec.remaining_amount) || 0,
+            }
+          : r
+      )
+    );
+    setPayments(prev => [
+      { ...(payData as CartDuePayment), amount: Number(payData.amount) || 0 },
+      ...prev,
+    ]);
 
     return { success: true, isExcess, excessAmount };
   };
 
-  const addAdvanceCredit = async (
-    clientId: string,
-    clientName: string,
-    amount: number,
-    paymentMethod: CartDuePaymentMethod,
-    notes?: string
+  const addAdvanceCredit: CartDueContextType['addAdvanceCredit'] = async (
+    clientId,
+    clientName,
+    amount,
+    paymentMethod,
+    notes,
+    idempotencyKey
   ) => {
-    const clientKey = clientId.trim().toUpperCase();
-    const existingIndex = advanceCredits.findIndex(
-      a => a.client_id.trim().toUpperCase() === clientKey
-    );
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
 
-    let nextAdvances = [...advanceCredits];
-    if (existingIndex >= 0) {
-      const cur = nextAdvances[existingIndex];
-      const updated: CartDueAdvanceCredit = {
-        ...cur,
-        total_credit: cur.total_credit + amount,
-        available_credit: cur.available_credit + amount,
-        updated_at: new Date().toISOString(),
-      };
-      nextAdvances[existingIndex] = updated;
-
-      try {
-        await supabase
-          .from('cart_due_advance_credits')
-          .update({
-            total_credit: updated.total_credit,
-            available_credit: updated.available_credit,
-            updated_at: updated.updated_at,
-          })
-          .eq('id', cur.id);
-      } catch {
-        // ignore
-      }
-    } else {
-      const newAdv: CartDueAdvanceCredit = {
-        id: crypto.randomUUID(),
-        client_id: clientId,
-        client_name: clientName,
-        total_credit: amount,
-        used_credit: 0,
-        available_credit: amount,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      nextAdvances = [newAdv, ...nextAdvances];
-
-      try {
-        await supabase.from('cart_due_advance_credits').insert([newAdv]);
-      } catch {
-        // ignore
-      }
+    const cleanId = clientId.trim();
+    const cleanName = clientName.trim();
+    const depositAmount = round2(amount);
+    if (!cleanId || !cleanName || depositAmount <= 0) {
+      return { success: false, error: 'Client ID, Client Name, and positive amount are required.' };
     }
 
-    setAdvanceCredits(nextAdvances);
-    localStorage.setItem(LOCAL_CART_ADVANCES_KEY, JSON.stringify(nextAdvances));
-
-    // Log transaction in cart_due_payments
-    const advPayment: CartDuePayment = {
-      id: crypto.randomUUID(),
-      record_id: 'advance-credit',
-      client_id: clientId,
-      client_name: clientName,
-      amount,
-      payment_date: new Date().toISOString().split('T')[0],
-      payment_method: paymentMethod,
-      notes: notes || 'Direct Advance Credit Deposit',
-      is_advance_excess: true,
-      created_at: new Date().toISOString(),
-    };
-
-    setPayments(prev => {
-      const next = [advPayment, ...prev];
-      localStorage.setItem(LOCAL_CART_PAYMENTS_KEY, JSON.stringify(next));
-      return next;
+    const idemKey = idempotencyKey || crypto.randomUUID();
+    const { data: rpcData, error: rpcError } = await supabase.rpc('cart_due_add_advance_credit', {
+      p_client_id: cleanId,
+      p_client_name: cleanName,
+      p_amount: depositAmount,
+      p_payment_method: paymentMethod,
+      p_notes: notes || null,
+      p_idempotency_key: idemKey,
     });
+
+    if (!rpcError && rpcData) {
+      const adv = rpcData.advance_credit as CartDueAdvanceCredit;
+      const pmt = rpcData.payment as CartDuePayment;
+      if (adv) {
+        const normalizedAdv: CartDueAdvanceCredit = {
+          ...adv,
+          total_credit: Number(adv.total_credit) || 0,
+          used_credit: Number(adv.used_credit) || 0,
+          available_credit: Number(adv.available_credit) || 0,
+        };
+        setAdvanceCredits(prev => {
+          const idx = prev.findIndex(a => a.id === normalizedAdv.id);
+          return idx >= 0
+            ? prev.map(a => (a.id === normalizedAdv.id ? normalizedAdv : a))
+            : [normalizedAdv, ...prev];
+        });
+      }
+      if (pmt && !rpcData.duplicate) {
+        setPayments(prev => [{ ...pmt, amount: Number(pmt.amount) || 0 }, ...prev]);
+      }
+      return { success: true };
+    }
+
+    if (rpcError && !isRpcMissingError(rpcError)) {
+      return { success: false, error: rpcError.message };
+    }
+
+    // Fallback when RPC not yet installed
+    const { data: existingAdv } = await supabase
+      .from('cart_due_advance_credits')
+      .select('*')
+      .eq('client_id', cleanId)
+      .maybeSingle();
+
+    let savedAdv: CartDueAdvanceCredit | null = null;
+    if (existingAdv) {
+      const { data: advUpd, error: updErr } = await supabase
+        .from('cart_due_advance_credits')
+        .update({
+          total_credit: round2(Number(existingAdv.total_credit) + depositAmount),
+          available_credit: round2(Number(existingAdv.available_credit) + depositAmount),
+          client_name: cleanName,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existingAdv.id)
+        .select()
+        .single();
+
+      if (updErr || !advUpd) return { success: false, error: updErr?.message || 'Failed to update advance credit.' };
+      savedAdv = advUpd as CartDueAdvanceCredit;
+    } else {
+      const { data: advIns, error: insErr } = await supabase
+        .from('cart_due_advance_credits')
+        .insert([
+          {
+            id: crypto.randomUUID(),
+            client_id: cleanId,
+            client_name: cleanName,
+            total_credit: depositAmount,
+            used_credit: 0,
+            available_credit: depositAmount,
+          },
+        ])
+        .select()
+        .single();
+
+      if (insErr || !advIns) return { success: false, error: insErr?.message || 'Failed to create advance credit.' };
+      savedAdv = advIns as CartDueAdvanceCredit;
+    }
+
+    const { data: pmtData, error: pmtErr } = await supabase
+      .from('cart_due_payments')
+      .insert([
+        {
+          id: crypto.randomUUID(),
+          record_id: 'advance-credit',
+          client_id: cleanId,
+          client_name: cleanName,
+          amount: depositAmount,
+          payment_date: new Date().toISOString().split('T')[0],
+          payment_method: paymentMethod,
+          notes: notes || 'Direct Advance Credit Deposit',
+          is_advance_excess: true,
+        },
+      ])
+      .select()
+      .single();
+
+    if (pmtErr || !pmtData) {
+      await fetchData();
+      return { success: false, error: pmtErr?.message || 'Failed to record advance deposit payment.' };
+    }
+
+    setAdvanceCredits(prev => {
+      const idx = prev.findIndex(a => a.id === savedAdv!.id);
+      return idx >= 0
+        ? prev.map(a => (a.id === savedAdv!.id ? savedAdv! : a))
+        : [savedAdv!, ...prev];
+    });
+    setPayments(prev => [{ ...(pmtData as CartDuePayment), amount: Number(pmtData.amount) || 0 }, ...prev]);
 
     return { success: true };
   };
 
-  const allocateAdvanceCredit = async (
-    advanceCreditId: string,
-    recordId: string,
-    amount: number
+  const allocateAdvanceCredit: CartDueContextType['allocateAdvanceCredit'] = async (
+    advanceCreditId,
+    recordId,
+    amount,
+    notes,
+    idempotencyKey
   ) => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const allocAmount = round2(amount);
+    if (isNaN(allocAmount) || allocAmount <= 0) {
+      return { success: false, error: 'Allocation amount must be greater than zero.' };
+    }
+
+    const idemKey = idempotencyKey || crypto.randomUUID();
+    const { data: rpcData, error: rpcError } = await supabase.rpc('cart_due_allocate_advance_credit', {
+      p_advance_credit_id: advanceCreditId,
+      p_record_id: recordId,
+      p_amount: allocAmount,
+      p_notes: notes || null,
+      p_idempotency_key: idemKey,
+    });
+
+    if (!rpcError && rpcData) {
+      const adv = rpcData.advance_credit as CartDueAdvanceCredit;
+      const rec = rpcData.record as CartDueRecord;
+      const alloc = rpcData.allocation as CartDueAdvanceAllocation;
+      const pmt = rpcData.payment as CartDuePayment | undefined;
+
+      if (adv) {
+        setAdvanceCredits(prev =>
+          prev.map(a =>
+            a.id === adv.id
+              ? {
+                  ...adv,
+                  total_credit: Number(adv.total_credit) || 0,
+                  used_credit: Number(adv.used_credit) || 0,
+                  available_credit: Number(adv.available_credit) || 0,
+                }
+              : a
+          )
+        );
+      }
+      if (rec) {
+        setRawRecords(prev =>
+          prev.map(r =>
+            r.id === rec.id
+              ? {
+                  ...rec,
+                  original_amount: Number(rec.original_amount) || 0,
+                  paid_amount: Number(rec.paid_amount) || 0,
+                  remaining_amount: Number(rec.remaining_amount) || 0,
+                }
+              : r
+          )
+        );
+      }
+      if (alloc && !rpcData.duplicate) {
+        setAdvanceAllocations(prev => [
+          { ...alloc, allocated_amount: Number(alloc.allocated_amount) || 0 },
+          ...prev,
+        ]);
+      }
+      if (pmt && !rpcData.duplicate) {
+        setPayments(prev => [{ ...pmt, amount: Number(pmt.amount) || 0 }, ...prev]);
+      }
+      return { success: true };
+    }
+
+    if (rpcError && !isRpcMissingError(rpcError)) {
+      return { success: false, error: rpcError.message };
+    }
+
+    // Optimistic-concurrency fallback
     const adv = advanceCredits.find(a => a.id === advanceCreditId);
     if (!adv) return { success: false, error: 'Advance credit account not found.' };
-
     const targetRec = rawRecords.find(r => r.id === recordId);
     if (!targetRec) return { success: false, error: 'Cart Due record not found.' };
 
-    if (amount > adv.available_credit) {
+    if (allocAmount > adv.available_credit) {
       return { success: false, error: 'Requested amount exceeds available advance credit.' };
     }
-
-    if (amount > targetRec.remaining_amount) {
+    if (allocAmount > targetRec.remaining_amount) {
       return { success: false, error: 'Allocation exceeds the record remaining balance.' };
     }
 
-    // 1. Deduct from advance credit
-    const updatedAdv: CartDueAdvanceCredit = {
-      ...adv,
-      used_credit: adv.used_credit + amount,
-      available_credit: adv.available_credit - amount,
-      updated_at: new Date().toISOString(),
-    };
+    const nextUsed = round2(adv.used_credit + allocAmount);
+    const nextAvail = round2(adv.available_credit - allocAmount);
+    const { data: advRows, error: advErr } = await supabase
+      .from('cart_due_advance_credits')
+      .update({ used_credit: nextUsed, available_credit: nextAvail, updated_at: new Date().toISOString() })
+      .eq('id', adv.id)
+      .eq('available_credit', adv.available_credit)
+      .select();
 
-    // 2. Apply payment to target record
-    const nextPaid = targetRec.paid_amount + amount;
-    const nextRemaining = targetRec.remaining_amount - amount;
+    if (advErr) return { success: false, error: advErr.message };
+    if (!advRows || advRows.length === 0) {
+      await fetchData();
+      return { success: false, error: 'Advance credit changed concurrently. Please retry.' };
+    }
+
+    const nextPaid = round2(targetRec.paid_amount + allocAmount);
+    const nextRemaining = round2(targetRec.remaining_amount - allocAmount);
     const nextStatus: CartDueRecordStatus = nextRemaining === 0 ? 'Paid' : 'Partial';
 
-    const updatedRec: CartDueRecord = {
-      ...targetRec,
-      paid_amount: nextPaid,
-      remaining_amount: nextRemaining,
-      status: nextStatus,
-      updated_at: new Date().toISOString(),
-    };
+    const { data: recRows, error: recErr } = await supabase
+      .from('cart_due_records')
+      .update({
+        paid_amount: nextPaid,
+        remaining_amount: nextRemaining,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', targetRec.id)
+      .eq('remaining_amount', targetRec.remaining_amount)
+      .select();
 
-    // 3. Create allocation log
-    const allocation: CartDueAdvanceAllocation = {
+    if (recErr || !recRows || recRows.length === 0) {
+      // Compensate advance credit deduction
+      await supabase
+        .from('cart_due_advance_credits')
+        .update({ used_credit: adv.used_credit, available_credit: adv.available_credit })
+        .eq('id', adv.id);
+      await fetchData();
+      return { success: false, error: recErr?.message || 'Target record modified concurrently. Please retry.' };
+    }
+
+    const allocPayload = {
       id: crypto.randomUUID(),
       advance_credit_id: adv.id,
       client_id: adv.client_id,
       record_id: targetRec.id,
-      allocated_amount: amount,
+      allocated_amount: allocAmount,
       allocated_date: new Date().toISOString().split('T')[0],
-      notes: `Allocated from advance credit to record ${targetRec.sr_no || targetRec.id}`,
+      notes: notes || `Allocated from advance credit to record ${targetRec.sr_no || targetRec.id}`,
     };
 
-    // 4. Create payment record
-    const pmt: CartDuePayment = {
+    const { data: allocData, error: allocErr } = await supabase
+      .from('cart_due_advance_allocations')
+      .insert([allocPayload])
+      .select()
+      .single();
+
+    if (allocErr) {
+      await fetchData();
+      return { success: false, error: allocErr.message };
+    }
+
+    const pmtPayload = {
       id: crypto.randomUUID(),
       record_id: targetRec.id,
       client_id: targetRec.client_id,
       client_name: targetRec.client_name,
-      amount,
+      amount: allocAmount,
       payment_date: new Date().toISOString().split('T')[0],
-      payment_method: 'Advance Credit',
+      payment_method: 'Advance Credit' as CartDuePaymentMethod,
       notes: `Allocated from Advance Credit Account #${adv.id.substring(0, 8)}`,
-      created_at: new Date().toISOString(),
+      is_advance_excess: false,
     };
 
-    // Supabase sync
-    try {
-      await supabase
-        .from('cart_due_advance_credits')
-        .update({
-          used_credit: updatedAdv.used_credit,
-          available_credit: updatedAdv.available_credit,
-          updated_at: updatedAdv.updated_at,
-        })
-        .eq('id', adv.id);
+    const { data: pmtData, error: pmtErr } = await supabase
+      .from('cart_due_payments')
+      .insert([pmtPayload])
+      .select()
+      .single();
 
-      await supabase
-        .from('cart_due_records')
-        .update({
-          paid_amount: nextPaid,
-          remaining_amount: nextRemaining,
-          status: nextStatus,
-          updated_at: updatedRec.updated_at,
-        })
-        .eq('id', targetRec.id);
-
-      await supabase.from('cart_due_advance_allocations').insert([allocation]);
-      await supabase.from('cart_due_payments').insert([pmt]);
-    } catch {
-      // ignore
+    if (pmtErr) {
+      await fetchData();
+      return { success: false, error: pmtErr.message };
     }
 
-    // State sync
-    const nextAdvances = advanceCredits.map(a => (a.id === adv.id ? updatedAdv : a));
-    setAdvanceCredits(nextAdvances);
-    localStorage.setItem(LOCAL_CART_ADVANCES_KEY, JSON.stringify(nextAdvances));
-
-    const nextRecords = rawRecords.map(r => (r.id === targetRec.id ? updatedRec : r));
-    setRawRecords(nextRecords);
-    localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(nextRecords));
-
-    const nextAlloc = [allocation, ...advanceAllocations];
-    setAdvanceAllocations(nextAlloc);
-    localStorage.setItem(LOCAL_CART_ALLOCATIONS_KEY, JSON.stringify(nextAlloc));
-
-    const nextPayments = [pmt, ...payments];
-    setPayments(nextPayments);
-    localStorage.setItem(LOCAL_CART_PAYMENTS_KEY, JSON.stringify(nextPayments));
+    setAdvanceCredits(prev => prev.map(a => (a.id === adv.id ? (advRows[0] as CartDueAdvanceCredit) : a)));
+    setRawRecords(prev => prev.map(r => (r.id === targetRec.id ? (recRows[0] as CartDueRecord) : r)));
+    if (allocData) setAdvanceAllocations(prev => [allocData as CartDueAdvanceAllocation, ...prev]);
+    if (pmtData) setPayments(prev => [pmtData as CartDuePayment, ...prev]);
 
     return { success: true };
   };
 
   // ==========================================
-  // FOLLOW-UP CRM ACTIONS
+  // FOLLOW-UP CRM, NOTES & REMINDERS ACTIONS
   // ==========================================
 
   const addFollowup = async (
     followupData: Omit<CartDueFollowup, 'id' | 'created_at' | 'updated_at'>
   ): Promise<CartDueFollowup> => {
-    const newFollowup: CartDueFollowup = {
-      ...followupData,
-      id: crypto.randomUUID(),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    try {
-      await supabase.from('cart_due_followups').insert([newFollowup]);
-    } catch {
-      // ignore
+    const { user: authUser, error: authErr } = await requireAuthSession();
+    if (authErr || !authUser) {
+      throw new Error(authErr || 'Authentication required');
     }
 
-    const next = [newFollowup, ...followups];
-    setFollowups(next);
-    localStorage.setItem(LOCAL_CART_FOLLOWUPS_KEY, JSON.stringify(next));
+    const payload = {
+      id: crypto.randomUUID(),
+      record_id: followupData.record_id || null,
+      client_id: followupData.client_id.trim(),
+      client_name: followupData.client_name.trim(),
+      provider_name: followupData.provider_name || null,
+      contact_person: followupData.contact_person || null,
+      phone: followupData.phone || null,
+      contact_method: followupData.contact_method,
+      contact_result: followupData.contact_result,
+      notes: followupData.notes.trim(),
+      followup_date: followupData.followup_date,
+      next_followup_date: followupData.next_followup_date || null,
+      has_reminder: Boolean(followupData.has_reminder),
+      status: followupData.status || 'Pending',
+    };
 
-    return newFollowup;
+    const { data, error } = await supabase
+      .from('cart_due_followups')
+      .insert([payload])
+      .select()
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Failed to save follow-up to Supabase');
+    }
+
+    const saved = data as CartDueFollowup;
+    setFollowups(prev => [saved, ...prev]);
+
+    // Persist reminder if requested
+    if (saved.has_reminder && saved.next_followup_date) {
+      const reminderPayload = {
+        id: crypto.randomUUID(),
+        followup_id: saved.id,
+        user_id: authUser.id,
+        reminder_time: `${saved.next_followup_date}T09:00:00Z`,
+        is_dismissed: false,
+      };
+      const { data: remData, error: remErr } = await supabase
+        .from('cart_due_reminders')
+        .insert([reminderPayload])
+        .select()
+        .single();
+
+      if (!remErr && remData) {
+        setReminders(prev => [...prev, remData as CartDueReminder]);
+      }
+    }
+
+    return saved;
   };
 
   const updateFollowup = async (id: string, updates: Partial<CartDueFollowup>) => {
-    const target = followups.find(f => f.id === id);
-    if (!target) return;
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
 
-    const updated: CartDueFollowup = {
-      ...target,
-      ...updates,
-      updated_at: new Date().toISOString(),
-    };
+    const { data, error } = await supabase
+      .from('cart_due_followups')
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select()
+      .single();
 
-    try {
-      await supabase.from('cart_due_followups').update(updates).eq('id', id);
-    } catch {
-      // ignore
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Failed to update follow-up.' };
     }
 
-    const next = followups.map(f => (f.id === id ? updated : f));
-    setFollowups(next);
-    localStorage.setItem(LOCAL_CART_FOLLOWUPS_KEY, JSON.stringify(next));
+    setFollowups(prev => prev.map(f => (f.id === id ? (data as CartDueFollowup) : f)));
+    return { success: true };
   };
 
   const completeFollowup = async (id: string, notes?: string) => {
     const target = followups.find(f => f.id === id);
-    if (!target) return;
+    if (!target) return { success: false, error: 'Follow-up not found.' };
 
     const mergedNotes = notes ? `${target.notes}\n[Resolution]: ${notes}` : target.notes;
-    await updateFollowup(id, {
-      status: 'Completed',
-      notes: mergedNotes,
-    });
+    return updateFollowup(id, { status: 'Completed', notes: mergedNotes });
   };
 
   const deleteFollowup = async (id: string) => {
-    try {
-      await supabase.from('cart_due_followups').delete().eq('id', id);
-    } catch {
-      // ignore
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const { error } = await supabase.from('cart_due_followups').delete().eq('id', id);
+    if (error) return { success: false, error: error.message };
+
+    setFollowups(prev => prev.filter(f => f.id !== id));
+    setFollowupNotes(prev => prev.filter(n => n.followup_id !== id));
+    setReminders(prev => prev.filter(r => r.followup_id !== id));
+    return { success: true };
+  };
+
+  const addFollowupNote = async (followupId: string, noteText: string) => {
+    const { user: authUser, error: authErr } = await requireAuthSession();
+    if (authErr || !authUser) return { success: false, error: authErr || 'Auth required' };
+
+    const cleanNote = noteText.trim();
+    if (!cleanNote) return { success: false, error: 'Note text cannot be empty.' };
+
+    const { data, error } = await supabase
+      .from('cart_due_followup_notes')
+      .insert([
+        {
+          id: crypto.randomUUID(),
+          followup_id: followupId,
+          author_id: authUser.id,
+          note_text: cleanNote,
+        },
+      ])
+      .select()
+      .single();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || 'Failed to save follow-up note.' };
     }
 
-    const next = followups.filter(f => f.id !== id);
-    setFollowups(next);
-    localStorage.setItem(LOCAL_CART_FOLLOWUPS_KEY, JSON.stringify(next));
+    setFollowupNotes(prev => [...prev, data as CartDueFollowupNote]);
+    return { success: true };
+  };
+
+  const dismissReminder = async (reminderId: string) => {
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const { error } = await supabase
+      .from('cart_due_reminders')
+      .update({ is_dismissed: true })
+      .eq('id', reminderId);
+
+    if (error) return { success: false, error: error.message };
+
+    setReminders(prev => prev.map(r => (r.id === reminderId ? { ...r, is_dismissed: true } : r)));
+    return { success: true };
   };
 
   // ==========================================
   // IMPORT & BATCH OPERATIONS
   // ==========================================
 
-  const commitImport = async (
-    recordsToInsert: Omit<CartDueRecord, 'id'>[],
-    recordsToUpdate: { id: string; data: Partial<CartDueRecord> }[],
-    batchMeta: { fileName: string; fileSize: number; totalRows: number; skippedCount: number }
+  const commitImport: CartDueContextType['commitImport'] = async (
+    recordsToInsert,
+    recordsToUpdate,
+    batchMeta
   ) => {
+    const { user: authUser, error: authErr } = await requireAuthSession();
+    if (authErr || !authUser) return { success: false, error: authErr || 'Auth required' };
+
     try {
       const batchId = crypto.randomUUID();
-
       let totalOutstandingBatch = 0;
       let ngoCount = 0;
       let normalCount = 0;
@@ -1454,7 +1932,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
       });
 
-      const newBatch: CartDueImportBatch = {
+      const baseBatchPayload = {
         id: batchId,
         file_name: batchMeta.fileName,
         file_size: batchMeta.fileSize,
@@ -1462,23 +1940,97 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         imported_rows: recordsToInsert.length,
         skipped_rows: batchMeta.skippedCount,
         updated_rows: recordsToUpdate.length,
-        total_outstanding_imported: totalOutstandingBatch,
+        total_outstanding_imported: round2(totalOutstandingBatch),
+        uploaded_by: authUser.id,
+      };
+
+      const extendedBatchPayload = {
+        ...baseBatchPayload,
         ngo_count: ngoCount,
         normal_count: normalCount,
         unclassified_count: unclassifiedCount,
-        created_at: new Date().toISOString(),
       };
 
-      try {
-        await supabase.from('cart_due_import_batches').insert([newBatch]);
-        if (preparedInserts.length > 0) {
-          await supabase.from('cart_due_records').insert(preparedInserts);
+      let batchData: CartDueImportBatch | null = null;
+      const { data: extData, error: extErr } = await supabase
+        .from('cart_due_import_batches')
+        .insert([extendedBatchPayload])
+        .select()
+        .single();
+
+      if (extErr && (extErr.code === '42703' || extErr.code === 'PGRST204')) {
+        // Fallback if optional count columns haven't been added via SQL upgrade yet
+        const { data: baseData, error: baseErr } = await supabase
+          .from('cart_due_import_batches')
+          .insert([baseBatchPayload])
+          .select()
+          .single();
+        if (baseErr || !baseData) {
+          return { success: false, error: baseErr?.message || 'Failed to create import batch.' };
         }
-        for (const item of recordsToUpdate) {
-          await supabase.from('cart_due_records').update(item.data).eq('id', item.id);
+        batchData = {
+          ...(baseData as CartDueImportBatch),
+          ngo_count: ngoCount,
+          normal_count: normalCount,
+          unclassified_count: unclassifiedCount,
+        };
+      } else if (extErr || !extData) {
+        return { success: false, error: extErr?.message || 'Failed to create import batch.' };
+      } else {
+        batchData = extData as CartDueImportBatch;
+      }
+
+      // Insert records in chunks of 200
+      const insertedRecords: CartDueRecord[] = [];
+      for (let i = 0; i < preparedInserts.length; i += 200) {
+        const chunk = preparedInserts.slice(i, i + 200);
+        const { data: chunkData, error: chunkErr } = await supabase
+          .from('cart_due_records')
+          .insert(chunk)
+          .select();
+
+        if (chunkErr) {
+          // Rollback batch & partial inserts on failure
+          await supabase.from('cart_due_records').delete().eq('import_batch_id', batchId);
+          await supabase.from('cart_due_import_batches').delete().eq('id', batchId);
+          return { success: false, error: `Import insert error: ${chunkErr.message}` };
         }
-      } catch (err) {
-        console.warn('Supabase cart_due import fallback to local storage:', err);
+        if (chunkData) {
+          insertedRecords.push(...(chunkData as CartDueRecord[]));
+        }
+      }
+
+      // Update duplicate records if chosen
+      for (const item of recordsToUpdate) {
+        const { error: updErr } = await supabase
+          .from('cart_due_records')
+          .update(item.data)
+          .eq('id', item.id);
+        if (updErr) {
+          return { success: false, error: `Failed to update duplicate record: ${updErr.message}` };
+        }
+      }
+
+      // Persist rejected rows into cart_due_import_errors
+      let persistedErrors: CartDueImportError[] = [];
+      if (batchMeta.invalidRows && batchMeta.invalidRows.length > 0) {
+        const errRows = batchMeta.invalidRows.map(inv => ({
+          id: crypto.randomUUID(),
+          batch_id: batchId,
+          row_index: inv.rowIndex,
+          client_name: String(inv.raw['Client'] || inv.raw['client_name'] || '') || null,
+          client_id: String(inv.raw['Client id'] || inv.raw['client_id'] || '') || null,
+          raw_data: inv.raw,
+          error_message: inv.error,
+        }));
+
+        const { data: errInsertData } = await supabase
+          .from('cart_due_import_errors')
+          .insert(errRows)
+          .select();
+        if (errInsertData) {
+          persistedErrors = errInsertData as CartDueImportError[];
+        }
       }
 
       setRawRecords(prev => {
@@ -1486,16 +2038,15 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         recordsToUpdate.forEach(u => {
           updated = updated.map(r => (r.id === u.id ? { ...r, ...u.data } : r));
         });
-        const next = [...preparedInserts, ...updated];
-        localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(next));
-        return next;
+        return [...insertedRecords, ...updated];
       });
 
-      setImportBatches(prev => {
-        const next = [newBatch, ...prev];
-        localStorage.setItem(LOCAL_CART_BATCHES_KEY, JSON.stringify(next));
-        return next;
-      });
+      if (batchData) {
+        setImportBatches(prev => [batchData!, ...prev]);
+      }
+      if (persistedErrors.length > 0) {
+        setImportErrors(prev => [...persistedErrors, ...prev]);
+      }
 
       return { success: true };
     } catch (err: unknown) {
@@ -1507,53 +2058,63 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteBatch = async (batchId: string) => {
-    try {
-      await supabase.from('cart_due_records').delete().eq('import_batch_id', batchId);
-      await supabase.from('cart_due_import_batches').delete().eq('id', batchId);
-    } catch {
-      // ignore
-    }
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
 
-    setRawRecords(prev => {
-      const next = prev.filter(r => r.import_batch_id !== batchId);
-      localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(next));
-      return next;
-    });
+    const { error: recErr } = await supabase
+      .from('cart_due_records')
+      .delete()
+      .eq('import_batch_id', batchId);
+    if (recErr) return { success: false, error: recErr.message };
 
-    setImportBatches(prev => {
-      const next = prev.filter(b => b.id !== batchId);
-      localStorage.setItem(LOCAL_CART_BATCHES_KEY, JSON.stringify(next));
-      return next;
-    });
+    const { error: batchErr } = await supabase
+      .from('cart_due_import_batches')
+      .delete()
+      .eq('id', batchId);
+    if (batchErr) return { success: false, error: batchErr.message };
+
+    setRawRecords(prev => prev.filter(r => r.import_batch_id !== batchId));
+    setImportBatches(prev => prev.filter(b => b.id !== batchId));
+    setImportErrors(prev => prev.filter(e => e.batch_id !== batchId));
+    return { success: true };
   };
 
   const deleteSelectedRecords = async (ids: string[]) => {
-    if (ids.length === 0) return;
+    if (ids.length === 0) return { success: true };
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
 
-    try {
-      await supabase.from('cart_due_records').delete().in('id', ids);
-    } catch {
-      // ignore
-    }
+    const { error } = await supabase.from('cart_due_records').delete().in('id', ids);
+    if (error) return { success: false, error: error.message };
 
-    setRawRecords(prev => {
-      const next = prev.filter(r => !ids.includes(r.id));
-      localStorage.setItem(LOCAL_CART_RECORDS_KEY, JSON.stringify(next));
-      return next;
-    });
+    setRawRecords(prev => prev.filter(r => !ids.includes(r.id)));
+    return { success: true };
   };
 
-  // STRICTLY ISOLATED: Deletes ONLY Cart Due data, leaving regular invoices, NGO, tasks 100% untouched
+  // STRICTLY ISOLATED: Deletes ONLY Cart Due transactional data, leaving regular invoices, NGO, tasks 100% untouched
   const deleteAllCartDueData = async () => {
-    try {
-      await supabase.from('cart_due_records').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('cart_due_payments').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('cart_due_advance_credits').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('cart_due_advance_allocations').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('cart_due_followups').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('cart_due_import_batches').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    } catch {
-      // ignore
+    const { error: authErr } = await requireAuthSession();
+    if (authErr) return { success: false, error: authErr };
+
+    const zeroUuid = '00000000-0000-0000-0000-000000000000';
+    const tablesToClear = [
+      'cart_due_followup_notes',
+      'cart_due_reminders',
+      'cart_due_followups',
+      'cart_due_advance_allocations',
+      'cart_due_payments',
+      'cart_due_advance_credits',
+      'cart_due_import_errors',
+      'cart_due_records',
+      'cart_due_import_batches',
+    ] as const;
+
+    for (const tbl of tablesToClear) {
+      const { error } = await supabase.from(tbl).delete().neq('id', zeroUuid);
+      if (error) {
+        setSyncError(`Failed clearing ${tbl}: ${error.message}`);
+        return { success: false, error: error.message };
+      }
     }
 
     setRawRecords([]);
@@ -1561,14 +2122,11 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setAdvanceCredits([]);
     setAdvanceAllocations([]);
     setFollowups([]);
+    setFollowupNotes([]);
+    setReminders([]);
     setImportBatches([]);
-
-    localStorage.removeItem(LOCAL_CART_RECORDS_KEY);
-    localStorage.removeItem(LOCAL_CART_PAYMENTS_KEY);
-    localStorage.removeItem(LOCAL_CART_ADVANCES_KEY);
-    localStorage.removeItem(LOCAL_CART_ALLOCATIONS_KEY);
-    localStorage.removeItem(LOCAL_CART_FOLLOWUPS_KEY);
-    localStorage.removeItem(LOCAL_CART_BATCHES_KEY);
+    setImportErrors([]);
+    return { success: true };
   };
 
   return (
@@ -1578,10 +2136,17 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         filteredRecords,
         payments: categorizedPayments,
         advanceCredits,
+        advanceAllocations,
         followups: categorizedFollowups,
+        followupNotes,
+        reminders,
         importBatches,
+        importErrors,
         cartNgos,
         loading,
+        syncError,
+        isAuthenticatedSession,
+        refreshData: fetchData,
         filters,
         setFilters,
         resetFilters,
@@ -1612,6 +2177,9 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         upcomingFollowups,
         overdueFollowups,
         completedFollowups,
+        addCartDueRecord,
+        updateCartDueRecord,
+        deleteCartDueRecord,
         addCartNgo,
         updateCartNgo,
         toggleCartNgoStatus,
@@ -1624,6 +2192,8 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateFollowup,
         completeFollowup,
         deleteFollowup,
+        addFollowupNote,
+        dismissReminder,
         commitImport,
         deleteBatch,
         deleteSelectedRecords,

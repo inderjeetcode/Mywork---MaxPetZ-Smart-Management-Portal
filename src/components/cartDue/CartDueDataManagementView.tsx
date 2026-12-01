@@ -27,6 +27,7 @@ export const CartDueDataManagementView: React.FC = () => {
   const {
     records,
     importBatches,
+    importErrors,
     commitImport,
     deleteBatch,
     deleteSelectedRecords,
@@ -105,6 +106,7 @@ export const CartDueDataManagementView: React.FC = () => {
         fileSize: parseResult.fileSize,
         totalRows: parseResult.totalRows,
         skippedCount: duplicateCheckResult.duplicates.filter(d => d.action === 'skip').length,
+        invalidRows: parseResult.invalidRows,
       });
 
       if (!res.success) {
@@ -276,7 +278,7 @@ export const CartDueDataManagementView: React.FC = () => {
                     <div>
                       <span className="font-semibold">{dup.record.client_name}</span> ({dup.record.client_id}) · {dup.record.provider_name}
                       <span className="text-[10px] block text-slate-500">
-                        Current: {formatCurrency(dup.currentRemaining)} $\rightarrow$ New: {formatCurrency(dup.newAmount)}
+                        Current: {formatCurrency(dup.currentRemaining)} → New: {formatCurrency(dup.newAmount)}
                       </span>
                     </div>
                     <button
@@ -388,6 +390,131 @@ export const CartDueDataManagementView: React.FC = () => {
         )}
       </div>
 
+      {/* Persisted Import Errors Audit */}
+      {importErrors.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-900/70 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-amber-100 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20">
+            <h3 className="text-sm font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4" />
+              <span>Rejected Import Rows Log ({importErrors.length})</span>
+            </h3>
+            <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
+              Validation errors captured from Excel uploads and stored in Supabase
+            </p>
+          </div>
+          <div className="max-h-60 overflow-y-auto overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
+                  <th className="py-2 px-3">Row #</th>
+                  <th className="py-2 px-3">Client ID</th>
+                  <th className="py-2 px-3">Client Name</th>
+                  <th className="py-2 px-3">Error Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {importErrors.slice(0, 50).map(err => (
+                  <tr key={err.id}>
+                    <td className="py-2 px-3 font-mono text-slate-500">{err.row_index}</td>
+                    <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-300">
+                      {err.client_id || '—'}
+                    </td>
+                    <td className="py-2 px-3 text-slate-800 dark:text-slate-200">
+                      {err.client_name || '—'}
+                    </td>
+                    <td className="py-2 px-3 text-rose-600 dark:text-rose-400">{err.error_message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Manage & Bulk Delete Imported Cart Due Records */}
+      {records.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Manage Cart Due Records ({records.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Select specific Cart Due rows to remove from the Supabase ledger
+              </p>
+            </div>
+            {selectedRecordIds.length > 0 && (
+              <button
+                onClick={async () => {
+                  setImportErrorMsg(null);
+                  const res = await deleteSelectedRecords(selectedRecordIds);
+                  if (!res.success) {
+                    setImportErrorMsg(res.error || 'Failed to delete selected records.');
+                  } else {
+                    setImportSuccessMsg(`Deleted ${selectedRecordIds.length} Cart Due record(s).`);
+                    setSelectedRecordIds([]);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Selected ({selectedRecordIds.length})</span>
+              </button>
+            )}
+          </div>
+          <div className="max-h-80 overflow-y-auto overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 z-10">
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
+                  <th className="py-2 px-3 w-8">
+                    <input
+                      type="checkbox"
+                      checked={selectedRecordIds.length === records.length && records.length > 0}
+                      onChange={selectAllRecords}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                  </th>
+                  <th className="py-2 px-3">Date</th>
+                  <th className="py-2 px-3">Client ID</th>
+                  <th className="py-2 px-3">Client</th>
+                  <th className="py-2 px-3">Provider</th>
+                  <th className="py-2 px-3 text-right">Remaining</th>
+                  <th className="py-2 px-3 text-center">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {records.slice(0, 100).map(r => (
+                  <tr key={r.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                    <td className="py-2 px-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedRecordIds.includes(r.id)}
+                        onChange={() => toggleSelectRecord(r.id)}
+                        className="rounded border-slate-300 dark:border-slate-700"
+                      />
+                    </td>
+                    <td className="py-2 px-3 font-mono text-slate-500 text-[11px]">
+                      {formatDate(r.record_date)}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-slate-700 dark:text-slate-300">
+                      {r.client_id || <span className="text-slate-400 italic">Missing</span>}
+                    </td>
+                    <td className="py-2 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                      {r.client_name}
+                    </td>
+                    <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{r.provider_name}</td>
+                    <td className="py-2 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
+                      {formatCurrency(r.remaining_amount)}
+                    </td>
+                    <td className="py-2 px-3 text-center">{r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Danger Zone: Isolated Cart Due Wipe */}
       <div className="p-5 rounded-xl border border-rose-200 dark:border-rose-950 bg-rose-50/30 dark:bg-rose-950/10 space-y-3">
         <div className="flex items-center gap-2">
@@ -429,8 +556,12 @@ export const CartDueDataManagementView: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
-                  await deleteBatch(confirmBatchDeleteId);
+                  setImportErrorMsg(null);
+                  const res = await deleteBatch(confirmBatchDeleteId);
                   setConfirmBatchDeleteId(null);
+                  if (!res.success) {
+                    setImportErrorMsg(res.error || 'Failed to delete import batch.');
+                  }
                 }}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700"
               >
@@ -462,8 +593,12 @@ export const CartDueDataManagementView: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
-                  await deleteAllCartDueData();
+                  setImportErrorMsg(null);
+                  const res = await deleteAllCartDueData();
                   setConfirmDeleteAllOpen(false);
+                  if (!res.success) {
+                    setImportErrorMsg(res.error || 'Failed to clear Cart Due data.');
+                  }
                 }}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700"
               >

@@ -6,7 +6,7 @@
  * Ready to execute in the Supabase SQL Editor.
  */
 
-export const SUPABASE_MIGRATION_SQL = `-- ==============================================================================
+const BASE_SUPABASE_MIGRATION_SQL = `-- ==============================================================================
 -- MAXPETZ SMART MANAGEMENT PORTAL - COMPLETE DATABASE MIGRATION SCRIPT v2
 -- Organization: MaxPetZ Hospitals Pvt. Ltd.
 -- Safe, repeatable migration for PostgreSQL / Supabase
@@ -376,6 +376,23 @@ WITH CHECK (auth.uid() = user_id);
 -- ==============================================================================
 -- 7. CART DUE DASHBOARD TABLES (COMPLETELY ISOLATED REVENUE & COLLECTIONS)
 -- ==============================================================================
+`;
+
+export const CART_DUE_SQL_MIGRATION = `-- ==============================================================================
+-- MAXPETZ CART DUE DASHBOARD - ISOLATED SUPABASE MIGRATION & TRANSACTION RPCS
+-- Safe, repeatable, idempotent SQL migration for all 10 Cart Due tables + RPCs
+-- ==============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE OR REPLACE FUNCTION public.handle_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 
 -- Table 14: cart_due_import_batches
 CREATE TABLE IF NOT EXISTS public.cart_due_import_batches (
@@ -386,6 +403,9 @@ CREATE TABLE IF NOT EXISTS public.cart_due_import_batches (
     imported_rows INT NOT NULL DEFAULT 0,
     skipped_rows INT NOT NULL DEFAULT 0,
     updated_rows INT NOT NULL DEFAULT 0,
+    ngo_count INT NOT NULL DEFAULT 0,
+    normal_count INT NOT NULL DEFAULT 0,
+    unclassified_count INT NOT NULL DEFAULT 0,
     total_outstanding_imported NUMERIC(14, 2) NOT NULL DEFAULT 0.00,
     uploaded_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -397,6 +417,8 @@ CREATE TABLE IF NOT EXISTS public.cart_due_records (
     sr_no TEXT,
     client_id TEXT NOT NULL, -- Client ID stored strictly as TEXT preserving leading zeroes
     client_name TEXT NOT NULL,
+    client_type TEXT NOT NULL DEFAULT 'NORMAL' CHECK (client_type IN ('NGO', 'NORMAL', 'UNCLASSIFIED')),
+    ngo_name TEXT,
     provider_name TEXT NOT NULL,
     record_date DATE NOT NULL,
     original_amount NUMERIC(14, 2) NOT NULL DEFAULT 0.00, -- Mapped from Extension
@@ -424,7 +446,7 @@ CREATE TABLE IF NOT EXISTS public.cart_due_import_errors (
 -- Table 17: cart_due_payments (Independent Cart Payment Transactions)
 CREATE TABLE IF NOT EXISTS public.cart_due_payments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    record_id TEXT NOT NULL, -- references cart_due_records or 'advance-credit'
+    record_id TEXT NOT NULL, -- references cart_due_records UUID or 'advance-credit'
     client_id TEXT NOT NULL,
     client_name TEXT NOT NULL,
     amount NUMERIC(14, 2) NOT NULL,
@@ -433,6 +455,7 @@ CREATE TABLE IF NOT EXISTS public.cart_due_payments (
     reference_no TEXT,
     notes TEXT,
     is_advance_excess BOOLEAN NOT NULL DEFAULT FALSE,
+    idempotency_key TEXT UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -451,12 +474,13 @@ CREATE TABLE IF NOT EXISTS public.cart_due_advance_credits (
 -- Table 19: cart_due_advance_allocations (Audit trail of applied credits)
 CREATE TABLE IF NOT EXISTS public.cart_due_advance_allocations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    advance_credit_id UUID REFERENCES public.cart_due_advance_credits(id) ON DELETE CASCADE,
+    advance_credit_id UUID NOT NULL REFERENCES public.cart_due_advance_credits(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL,
-    record_id UUID REFERENCES public.cart_due_records(id) ON DELETE CASCADE,
+    record_id UUID NOT NULL REFERENCES public.cart_due_records(id) ON DELETE CASCADE,
     allocated_amount NUMERIC(14, 2) NOT NULL,
     allocated_date DATE NOT NULL DEFAULT CURRENT_DATE,
     notes TEXT,
+    idempotency_key TEXT UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -513,9 +537,44 @@ CREATE TABLE IF NOT EXISTS public.cart_due_ngo_master (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Safe migrations in case cart_due_records already existed:
+-- Safe additive column migrations for existing Cart Due deployments
+ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS ngo_count INT NOT NULL DEFAULT 0;
+ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS normal_count INT NOT NULL DEFAULT 0;
+ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS unclassified_count INT NOT NULL DEFAULT 0;
 ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS client_type TEXT DEFAULT 'NORMAL';
 ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS ngo_name TEXT;
+ALTER TABLE public.cart_due_payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+ALTER TABLE public.cart_due_advance_allocations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+
+-- Safe financial CHECK constraints & unique idempotency indexes
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_cart_due_records_amounts') THEN
+        ALTER TABLE public.cart_due_records
+            ADD CONSTRAINT chk_cart_due_records_amounts
+            CHECK (original_amount >= 0 AND paid_amount >= 0 AND remaining_amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_cart_due_payments_amount') THEN
+        ALTER TABLE public.cart_due_payments
+            ADD CONSTRAINT chk_cart_due_payments_amount
+            CHECK (amount > 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_cart_due_advances_amounts') THEN
+        ALTER TABLE public.cart_due_advance_credits
+            ADD CONSTRAINT chk_cart_due_advances_amounts
+            CHECK (total_credit >= 0 AND used_credit >= 0 AND available_credit >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_cart_due_allocations_amount') THEN
+        ALTER TABLE public.cart_due_advance_allocations
+            ADD CONSTRAINT chk_cart_due_allocations_amount
+            CHECK (allocated_amount > 0);
+    END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cart_due_payments_idempotency
+    ON public.cart_due_payments(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cart_due_allocations_idempotency
+    ON public.cart_due_advance_allocations(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 -- Cart Due Indexes
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_client_id ON public.cart_due_records(client_id);
@@ -524,10 +583,16 @@ CREATE INDEX IF NOT EXISTS idx_cart_due_records_provider ON public.cart_due_reco
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_date ON public.cart_due_records(record_date);
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_status ON public.cart_due_records(status);
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_remaining ON public.cart_due_records(remaining_amount);
+CREATE INDEX IF NOT EXISTS idx_cart_due_records_batch ON public.cart_due_records(import_batch_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_import_errors_batch ON public.cart_due_import_errors(batch_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_payments_client ON public.cart_due_payments(client_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_payments_date ON public.cart_due_payments(payment_date);
 CREATE INDEX IF NOT EXISTS idx_cart_due_advances_client ON public.cart_due_advance_credits(client_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_allocations_client ON public.cart_due_advance_allocations(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_followups_client ON public.cart_due_followups(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_followups_next_date ON public.cart_due_followups(next_followup_date);
+CREATE INDEX IF NOT EXISTS idx_cart_due_followup_notes_followup ON public.cart_due_followup_notes(followup_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_reminders_user ON public.cart_due_reminders(user_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_ngo_client_id ON public.cart_due_ngo_master(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_ngo_status ON public.cart_due_ngo_master(status);
 
@@ -585,9 +650,329 @@ DROP POLICY IF EXISTS "Cart Due followup notes manageable" ON public.cart_due_fo
 CREATE POLICY "Cart Due followup notes manageable" ON public.cart_due_followup_notes FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Cart Due reminders manageable" ON public.cart_due_reminders;
-CREATE POLICY "Cart Due reminders manageable" ON public.cart_due_reminders FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Cart Due reminders manageable" ON public.cart_due_reminders FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Cart Due NGO Master manageable" ON public.cart_due_ngo_master;
 CREATE POLICY "Cart Due NGO Master manageable" ON public.cart_due_ngo_master FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+-- ==============================================================================
+-- 8. ATOMIC TRANSACTION-SAFE CART DUE FINANCIAL RPC FUNCTIONS
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.cart_due_record_payment(
+    p_record_id UUID,
+    p_amount NUMERIC,
+    p_payment_method TEXT,
+    p_reference_no TEXT DEFAULT NULL,
+    p_notes TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+    v_rec public.cart_due_records%ROWTYPE;
+    v_existing_payment public.cart_due_payments%ROWTYPE;
+    v_existing_adv public.cart_due_advance_credits%ROWTYPE;
+    v_new_payment public.cart_due_payments%ROWTYPE;
+    v_amount_to_due NUMERIC(14, 2);
+    v_excess NUMERIC(14, 2);
+    v_is_excess BOOLEAN;
+    v_next_paid NUMERIC(14, 2);
+    v_next_remaining NUMERIC(14, 2);
+    v_next_status TEXT;
+    v_clean_client_id TEXT;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    IF p_amount IS NULL OR p_amount <= 0 THEN
+        RAISE EXCEPTION 'Payment amount must be greater than zero';
+    END IF;
+
+    IF p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN
+        SELECT * INTO v_existing_payment
+        FROM public.cart_due_payments
+        WHERE idempotency_key = trim(p_idempotency_key)
+        LIMIT 1;
+
+        IF FOUND THEN
+            SELECT * INTO v_rec FROM public.cart_due_records WHERE id = p_record_id;
+            SELECT * INTO v_existing_adv FROM public.cart_due_advance_credits WHERE client_id = trim(v_rec.client_id);
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'record', to_jsonb(v_rec),
+                'payment', to_jsonb(v_existing_payment),
+                'advance_credit', to_jsonb(v_existing_adv),
+                'is_excess', v_existing_payment.is_advance_excess,
+                'excess_amount', 0
+            );
+        END IF;
+    END IF;
+
+    SELECT * INTO v_rec
+    FROM public.cart_due_records
+    WHERE id = p_record_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Cart Due record not found';
+    END IF;
+
+    v_amount_to_due := LEAST(ROUND(p_amount::numeric, 2), v_rec.remaining_amount);
+    v_excess := GREATEST(0, ROUND((p_amount - v_rec.remaining_amount)::numeric, 2));
+    v_is_excess := v_excess > 0;
+    v_next_paid := ROUND((v_rec.paid_amount + v_amount_to_due)::numeric, 2);
+    v_next_remaining := ROUND(GREATEST(0, v_rec.remaining_amount - v_amount_to_due)::numeric, 2);
+    v_next_status := CASE WHEN v_next_remaining = 0 THEN 'Paid' ELSE 'Partial' END;
+
+    UPDATE public.cart_due_records
+    SET paid_amount = v_next_paid,
+        remaining_amount = v_next_remaining,
+        status = v_next_status,
+        updated_at = NOW()
+    WHERE id = p_record_id
+    RETURNING * INTO v_rec;
+
+    INSERT INTO public.cart_due_payments (
+        record_id, client_id, client_name, amount, payment_date,
+        payment_method, reference_no, notes, is_advance_excess, idempotency_key
+    )
+    VALUES (
+        p_record_id::text, v_rec.client_id, v_rec.client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
+        COALESCE(NULLIF(trim(p_payment_method), ''), 'Cash'), p_reference_no, p_notes, v_is_excess, NULLIF(trim(p_idempotency_key), '')
+    )
+    RETURNING * INTO v_new_payment;
+
+    IF v_is_excess THEN
+        v_clean_client_id := trim(v_rec.client_id);
+        INSERT INTO public.cart_due_advance_credits (
+            client_id, client_name, total_credit, used_credit, available_credit
+        )
+        VALUES (
+            v_clean_client_id, v_rec.client_name, v_excess, 0.00, v_excess
+        )
+        ON CONFLICT (client_id) DO UPDATE
+        SET total_credit = ROUND((public.cart_due_advance_credits.total_credit + EXCLUDED.total_credit)::numeric, 2),
+            available_credit = ROUND((public.cart_due_advance_credits.available_credit + EXCLUDED.available_credit)::numeric, 2),
+            client_name = EXCLUDED.client_name,
+            updated_at = NOW()
+        RETURNING * INTO v_existing_adv;
+    END IF;
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'record', to_jsonb(v_rec),
+        'payment', to_jsonb(v_new_payment),
+        'advance_credit', to_jsonb(v_existing_adv),
+        'is_excess', v_is_excess,
+        'excess_amount', v_excess
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.cart_due_add_advance_credit(
+    p_client_id TEXT,
+    p_client_name TEXT,
+    p_amount NUMERIC,
+    p_payment_method TEXT,
+    p_notes TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+    v_clean_client_id TEXT := trim(COALESCE(p_client_id, ''));
+    v_clean_client_name TEXT := trim(COALESCE(p_client_name, ''));
+    v_adv public.cart_due_advance_credits%ROWTYPE;
+    v_existing_payment public.cart_due_payments%ROWTYPE;
+    v_new_payment public.cart_due_payments%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    IF length(v_clean_client_id) = 0 OR length(v_clean_client_name) = 0 THEN
+        RAISE EXCEPTION 'Client ID and Client Name are required';
+    END IF;
+    IF p_amount IS NULL OR p_amount <= 0 THEN
+        RAISE EXCEPTION 'Advance deposit amount must be greater than zero';
+    END IF;
+
+    IF p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN
+        SELECT * INTO v_existing_payment
+        FROM public.cart_due_payments
+        WHERE idempotency_key = trim(p_idempotency_key)
+        LIMIT 1;
+        IF FOUND THEN
+            SELECT * INTO v_adv FROM public.cart_due_advance_credits WHERE client_id = v_clean_client_id;
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'advance_credit', to_jsonb(v_adv),
+                'payment', to_jsonb(v_existing_payment)
+            );
+        END IF;
+    END IF;
+
+    INSERT INTO public.cart_due_advance_credits (
+        client_id, client_name, total_credit, used_credit, available_credit
+    )
+    VALUES (
+        v_clean_client_id, v_clean_client_name, ROUND(p_amount::numeric, 2), 0.00, ROUND(p_amount::numeric, 2)
+    )
+    ON CONFLICT (client_id) DO UPDATE
+    SET total_credit = ROUND((public.cart_due_advance_credits.total_credit + EXCLUDED.total_credit)::numeric, 2),
+        available_credit = ROUND((public.cart_due_advance_credits.available_credit + EXCLUDED.available_credit)::numeric, 2),
+        client_name = EXCLUDED.client_name,
+        updated_at = NOW()
+    RETURNING * INTO v_adv;
+
+    INSERT INTO public.cart_due_payments (
+        record_id, client_id, client_name, amount, payment_date,
+        payment_method, notes, is_advance_excess, idempotency_key
+    )
+    VALUES (
+        'advance-credit', v_clean_client_id, v_clean_client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
+        COALESCE(NULLIF(trim(p_payment_method), ''), 'UPI'),
+        COALESCE(NULLIF(trim(p_notes), ''), 'Direct Advance Credit Deposit'),
+        TRUE,
+        NULLIF(trim(p_idempotency_key), '')
+    )
+    RETURNING * INTO v_new_payment;
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'advance_credit', to_jsonb(v_adv),
+        'payment', to_jsonb(v_new_payment)
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.cart_due_allocate_advance_credit(
+    p_advance_credit_id UUID,
+    p_record_id UUID,
+    p_amount NUMERIC,
+    p_notes TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+    v_adv public.cart_due_advance_credits%ROWTYPE;
+    v_rec public.cart_due_records%ROWTYPE;
+    v_existing_alloc public.cart_due_advance_allocations%ROWTYPE;
+    v_alloc public.cart_due_advance_allocations%ROWTYPE;
+    v_pmt public.cart_due_payments%ROWTYPE;
+    v_next_paid NUMERIC(14, 2);
+    v_next_remaining NUMERIC(14, 2);
+    v_next_status TEXT;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    IF p_amount IS NULL OR p_amount <= 0 THEN
+        RAISE EXCEPTION 'Allocation amount must be greater than zero';
+    END IF;
+
+    IF p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN
+        SELECT * INTO v_existing_alloc
+        FROM public.cart_due_advance_allocations
+        WHERE idempotency_key = trim(p_idempotency_key)
+        LIMIT 1;
+        IF FOUND THEN
+            SELECT * INTO v_adv FROM public.cart_due_advance_credits WHERE id = p_advance_credit_id;
+            SELECT * INTO v_rec FROM public.cart_due_records WHERE id = p_record_id;
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'advance_credit', to_jsonb(v_adv),
+                'record', to_jsonb(v_rec),
+                'allocation', to_jsonb(v_existing_alloc)
+            );
+        END IF;
+    END IF;
+
+    SELECT * INTO v_adv FROM public.cart_due_advance_credits WHERE id = p_advance_credit_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Advance credit account not found';
+    END IF;
+
+    SELECT * INTO v_rec FROM public.cart_due_records WHERE id = p_record_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Cart Due record not found';
+    END IF;
+
+    IF p_amount > v_adv.available_credit THEN
+        RAISE EXCEPTION 'Requested amount exceeds available advance credit';
+    END IF;
+    IF p_amount > v_rec.remaining_amount THEN
+        RAISE EXCEPTION 'Allocation exceeds the record remaining balance';
+    END IF;
+
+    UPDATE public.cart_due_advance_credits
+    SET used_credit = ROUND((used_credit + p_amount)::numeric, 2),
+        available_credit = ROUND((available_credit - p_amount)::numeric, 2),
+        updated_at = NOW()
+    WHERE id = p_advance_credit_id
+    RETURNING * INTO v_adv;
+
+    v_next_paid := ROUND((v_rec.paid_amount + p_amount)::numeric, 2);
+    v_next_remaining := ROUND(GREATEST(0, v_rec.remaining_amount - p_amount)::numeric, 2);
+    v_next_status := CASE WHEN v_next_remaining = 0 THEN 'Paid' ELSE 'Partial' END;
+
+    UPDATE public.cart_due_records
+    SET paid_amount = v_next_paid,
+        remaining_amount = v_next_remaining,
+        status = v_next_status,
+        updated_at = NOW()
+    WHERE id = p_record_id
+    RETURNING * INTO v_rec;
+
+    INSERT INTO public.cart_due_advance_allocations (
+        advance_credit_id, client_id, record_id, allocated_amount, allocated_date, notes, idempotency_key
+    )
+    VALUES (
+        p_advance_credit_id, v_adv.client_id, p_record_id, ROUND(p_amount::numeric, 2), CURRENT_DATE,
+        COALESCE(NULLIF(trim(p_notes), ''), 'Allocated from advance credit to record ' || COALESCE(v_rec.sr_no, v_rec.id::text)),
+        NULLIF(trim(p_idempotency_key), '')
+    )
+    RETURNING * INTO v_alloc;
+
+    INSERT INTO public.cart_due_payments (
+        record_id, client_id, client_name, amount, payment_date,
+        payment_method, notes, is_advance_excess, idempotency_key
+    )
+    VALUES (
+        p_record_id::text, v_rec.client_id, v_rec.client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
+        'Advance Credit',
+        'Allocated from Advance Credit Account #' || substr(v_adv.id::text, 1, 8),
+        FALSE,
+        CASE WHEN p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN 'alloc:' || trim(p_idempotency_key) ELSE NULL END
+    )
+    RETURNING * INTO v_pmt;
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'advance_credit', to_jsonb(v_adv),
+        'record', to_jsonb(v_rec),
+        'allocation', to_jsonb(v_alloc),
+        'payment', to_jsonb(v_pmt)
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.cart_due_add_advance_credit(TEXT, TEXT, NUMERIC, TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.cart_due_allocate_advance_credit(UUID, UUID, NUMERIC, TEXT, TEXT) TO authenticated;
 `;
+
+export const SUPABASE_MIGRATION_SQL = BASE_SUPABASE_MIGRATION_SQL + '\n' + CART_DUE_SQL_MIGRATION;
+
 
