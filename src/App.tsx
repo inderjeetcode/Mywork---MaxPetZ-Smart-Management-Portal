@@ -32,7 +32,6 @@ import { CartDueFollowupsView } from './components/cartDue/CartDueFollowupsView'
 import { CartDueCollectionsView } from './components/cartDue/CartDueCollectionsView';
 import { CartDueDataManagementView } from './components/cartDue/CartDueDataManagementView';
 import { CartDueFilterBar } from './components/cartDue/CartDueFilterBar';
-import { GlobalAdvanceProvider } from './context/GlobalAdvanceContext';
 import { GlobalAdvanceManagementView } from './components/shared/GlobalAdvanceManagementView';
 import { X, AlertTriangle, RefreshCw, Database } from 'lucide-react';
 
