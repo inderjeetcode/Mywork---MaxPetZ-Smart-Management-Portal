@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
-import { Invoice, NGO, ClientType } from '../types';
+import { Invoice, NGO, ClientType, StagedImportAdvanceRow } from '../types';
+import { preserveTrimmedClientId, round2 } from './globalAdvanceEngine';
 
 export interface ColumnMapping {
   date: string;
@@ -20,6 +21,10 @@ export interface ColumnMapping {
   mobile: string;
   home: string;
   status: string;
+  advance_amount: string;
+  advance_date: string;
+  advance_reference: string;
+  advance_notes: string;
 }
 
 export interface ParseResult {
@@ -32,6 +37,7 @@ export interface ValidatedRow {
   isValid: boolean;
   errors: string[];
   data: Omit<Invoice, 'id'>;
+  stagedAdvance: StagedImportAdvanceRow | null;
   rawRow: Record<string, unknown>;
   rowIndex: number;
 }
@@ -55,6 +61,10 @@ const SYNONYMS: Record<keyof ColumnMapping, string[]> = {
   mobile: ['mobile', 'mobile no', 'mobile number', 'phone', 'phone number', 'contact'],
   home: ['home', 'home phone', 'telephone', 'landline'],
   status: ['status', 'invoice status', 'inv status', 'payment status', 'due status'],
+  advance_amount: ['advance amount', 'advance', 'adv amount', 'prepaid amount', 'advance received', 'advance credit'],
+  advance_date: ['advance date', 'adv date', 'advance received date'],
+  advance_reference: ['advance reference', 'advance ref', 'adv reference', 'adv ref', 'advance txn id'],
+  advance_notes: ['advance notes', 'adv notes', 'advance note', 'advance remarks'],
 };
 
 function normalizeHeader(header: string): string {
@@ -245,10 +255,39 @@ export function validateImportRows(
       clientType = 'UNCLASSIFIED';
     }
 
+    const advAmtRaw = mapping.advance_amount ? parseAmount(row[mapping.advance_amount]) : 0;
+    const advanceAmount = round2(Math.max(0, advAmtRaw));
+    const advanceDate = mapping.advance_date && row[mapping.advance_date]
+      ? parseDateToISO(row[mapping.advance_date])
+      : date;
+    const advanceReference = mapping.advance_reference && row[mapping.advance_reference]
+      ? String(row[mapping.advance_reference]).trim()
+      : '';
+    const advanceNotes = mapping.advance_notes && row[mapping.advance_notes]
+      ? String(row[mapping.advance_notes]).trim()
+      : '';
+
+    const cleanPreservedClientId = preserveTrimmedClientId(clientId);
+    const stagedAdvance: StagedImportAdvanceRow | null =
+      advanceAmount > 0
+        ? {
+            rowIndex: index + 1,
+            clientId: cleanPreservedClientId,
+            clientName,
+            advanceAmount,
+            advanceDate,
+            paymentMode: modeOfPayment !== 'Pending' ? modeOfPayment : 'UPI',
+            referenceNo: advanceReference,
+            notes: advanceNotes || `Imported with Invoice ${invoiceNo}`,
+            sourceModule: 'INVOICE_DUES',
+            idempotencyKey: `imp:INV:${invoiceNo}:${cleanPreservedClientId || 'NOID'}:${advanceReference || `ROW${index + 1}`}:${advanceDate}:${advanceAmount.toFixed(2)}`,
+          }
+        : null;
+
     const data: Omit<Invoice, 'id'> = {
       date,
       invoice_no: invoiceNo,
-      client_id: clientId,
+      client_id: cleanPreservedClientId || null,
       client_name: clientName,
       client_type: clientType,
       ngo_name: matchedNgoName,
@@ -275,6 +314,7 @@ export function validateImportRows(
       isValid: errors.length === 0,
       errors,
       data,
+      stagedAdvance,
       rawRow: row,
       rowIndex: index + 1,
     };

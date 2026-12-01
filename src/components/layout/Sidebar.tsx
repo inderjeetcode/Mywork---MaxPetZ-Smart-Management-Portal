@@ -13,6 +13,11 @@ import {
   BookOpen,
   TrendingUp,
   FolderSync,
+  FileSpreadsheet,
+  History,
+  Wallet,
+  Upload,
+  Stethoscope,
 } from 'lucide-react';
 
 export type DuesTab = 
@@ -23,19 +28,26 @@ export type DuesTab =
   | 'non_ngo_dues' 
   | 'clinics' 
   | 'staff' 
-  | 'clients' 
-  | 'invoices' 
-  | 'insights' 
-  | 'import' 
+  | 'clients'
+  | 'global_advances'
+  | 'invoices'
+  | 'insights'
+  | 'import'
   | 'database';
 
 export type CartDueTab =
   | 'cart_overview'
-  | 'cart_ngo_mgmt'
+  | 'cart_clinics'
+  | 'cart_staff'
   | 'cart_clients'
+  | 'cart_records'
+  | 'cart_insights'
+  | 'cart_ngo_mgmt'
   | 'cart_followups'
   | 'cart_collections'
-  | 'cart_analytics'
+  | 'cart_advance_credits'
+  | 'cart_import'
+  | 'cart_import_history'
   | 'cart_data';
 
 export type TaskTab = 'all_tasks' | 'today' | 'upcoming' | 'overdue' | 'completed' | 'notes' | 'productivity';
@@ -74,6 +86,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {activeDashboard === 'cart_due' ? (
           <nav className="space-y-1">
+            <div className="pt-1 pb-1 px-3 text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-slate-500">
+              Overview
+            </div>
+
             <button
               onClick={() => setActiveCartDueTab('cart_overview')}
               className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
@@ -86,16 +102,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Cart Due Overview</span>
             </button>
 
+            <div className="pt-2.5 pb-1 px-3 text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-slate-500">
+              Operations &amp; Performance
+            </div>
+
             <button
-              onClick={() => setActiveCartDueTab('cart_ngo_mgmt')}
+              onClick={() => setActiveCartDueTab('cart_clinics')}
               className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                activeCartDueTab === 'cart_ngo_mgmt'
-                  ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                activeCartDueTab === 'cart_clinics'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <Building2 className="w-4 h-4 shrink-0 text-amber-500" />
-              <span>Cart NGO Management</span>
+              <Building2 className="w-4 h-4 shrink-0 text-sky-500" />
+              <span>Clinic Analytics</span>
+            </button>
+
+            <button
+              onClick={() => setActiveCartDueTab('cart_staff')}
+              className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                activeCartDueTab === 'cart_staff'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Stethoscope className="w-4 h-4 shrink-0 text-indigo-500" />
+              <span>Staff Performance</span>
             </button>
 
             <button
@@ -107,9 +139,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               <Users className="w-4 h-4 shrink-0 text-blue-500" />
-              <span>Client Records</span>
+              <span>Client Management</span>
             </button>
 
+            <button
+              onClick={() => setActiveCartDueTab('cart_records')}
+              className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                activeCartDueTab === 'cart_records'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <FileSpreadsheet className="w-4 h-4 shrink-0 text-slate-500" />
+              <span>Cart Due Records</span>
+            </button>
+
+            <button
+              onClick={() => setActiveCartDueTab('cart_insights')}
+              className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                activeCartDueTab === 'cart_insights'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Lightbulb className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>Smart Insights</span>
+            </button>
+
+            <div className="pt-2.5 pb-1 px-3 text-[10px] uppercase font-bold tracking-wider text-slate-400 dark:text-slate-500">
+              Financial Management
+            </div>
+
+            <button
+              onClick={() => setActiveCartDueTab('cart_ngo_mgmt')}
+              className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                activeCartDueTab === 'cart_ngo_mgmt'
+                  ? 'bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Building2 className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>Cart Due NGO Management</span>
+            </button>
 
             <button
               onClick={() => setActiveCartDueTab('cart_followups')}
@@ -132,25 +203,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               <TrendingUp className="w-4 h-4 shrink-0 text-emerald-500" />
-              <span>Cart Collections</span>
+              <span>Cart Due Collections</span>
             </button>
 
             <button
-              onClick={() => setActiveCartDueTab('cart_analytics')}
+              onClick={() => setActiveCartDueTab('cart_advance_credits')}
               className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                activeCartDueTab === 'cart_analytics'
-                  ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                activeCartDueTab === 'cart_advance_credits'
+                  ? 'bg-purple-50 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <Lightbulb className="w-4 h-4 shrink-0 text-purple-500" />
-              <span>Cart Due Analytics</span>
+              <Wallet className="w-4 h-4 shrink-0 text-purple-500" />
+              <span>Advance Credits</span>
             </button>
 
             <div className="pt-3 my-2 border-t border-slate-200 dark:border-slate-800">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-3 mb-1.5">
-                Data Infrastructure
+                Data Management
               </div>
+
+              <button
+                onClick={() => setActiveCartDueTab('cart_import')}
+                className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  activeCartDueTab === 'cart_import'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Upload className="w-4 h-4 shrink-0 text-blue-500" />
+                <span>Cart Due Data Import</span>
+              </button>
+
+              <button
+                onClick={() => setActiveCartDueTab('cart_import_history')}
+                className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  activeCartDueTab === 'cart_import_history'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <History className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Import History</span>
+              </button>
 
               <button
                 onClick={() => setActiveCartDueTab('cart_data')}
@@ -161,7 +256,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               >
                 <FolderSync className="w-4 h-4 shrink-0 text-indigo-500" />
-                <span>Cart Data Management</span>
+                <span>Cart Due Data Management</span>
               </button>
             </div>
           </nav>
@@ -269,6 +364,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Users className="w-4 h-4 shrink-0 text-emerald-500" />
               <span>Client Management</span>
+            </button>
+
+            <button
+              onClick={() => setActiveDuesTab('global_advances')}
+              className={`w-full flex items-center gap-3 px-3 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                activeDuesTab === 'global_advances'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Wallet className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span>Global Client Advances</span>
             </button>
 
             <button

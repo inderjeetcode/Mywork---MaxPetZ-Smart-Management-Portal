@@ -16,6 +16,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { useDues } from '../../context/DuesContext';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { 
   parseSpreadsheetData, 
   validateImportRows, 
@@ -24,8 +25,8 @@ import {
   ValidatedRow 
 } from '../../services/importService';
 import { downloadSampleExcelTemplate } from '../../services/sampleDataService';
-import { DuplicateInvoiceResolution } from '../../types';
-import { formatINR, formatDate } from '../../utils/formatters';
+import { DuplicateInvoiceResolution, StagedImportAdvanceRow } from '../../types';
+import { formatINR, formatDate, formatCurrency } from '../../utils/formatters';
 
 export const DataManagementView: React.FC = () => {
   const { 
@@ -38,12 +39,14 @@ export const DataManagementView: React.FC = () => {
     deleteImportBatch, 
     clearAllDuesData 
   } = useDues();
+  const { previewAdvance, receiveAndAllocateAdvance } = useGlobalAdvance();
 
   const [activeTab, setActiveTab] = useState<'upload' | 'paste' | 'history'>('upload');
   const [pasteContent, setPasteContent] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [importing, setImporting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [importAdvanceNotice, setImportAdvanceNotice] = useState<string | null>(null);
 
   // Staged parsing state
   const [parsedData, setParsedData] = useState<ParseResult | null>(null);
@@ -68,12 +71,17 @@ export const DataManagementView: React.FC = () => {
     email: 'Email',
     mobile: 'Mobile',
     home: 'Home',
+    advance_amount: 'Advance Amount',
+    advance_date: 'Advance Date',
+    advance_reference: 'Advance Reference',
+    advance_notes: 'Advance Notes',
   });
 
   // Staged duplicate resolution modal state
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
   const [stagedDuplicates, setStagedDuplicates] = useState<DuplicateInvoiceResolution[]>([]);
   const [stagedUniqueInvoices, setStagedUniqueInvoices] = useState<ValidatedRow[]>([]);
+  const [stagedAdvances, setStagedAdvances] = useState<StagedImportAdvanceRow[]>([]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -132,6 +140,26 @@ export const DataManagementView: React.FC = () => {
     }
   };
 
+  // Compute staged advance previews live from parsedData + columnMapping
+  const liveAdvancePreviews = React.useMemo(() => {
+    if (!parsedData) return [];
+    const validated = validateImportRows(parsedData.rawRows, columnMapping, ngos);
+    return validated
+      .filter(r => r.isValid && r.stagedAdvance && r.stagedAdvance.advanceAmount > 0)
+      .map(r => {
+        const adv = r.stagedAdvance!;
+        const preview = previewAdvance({
+          clientId: adv.clientId,
+          clientName: adv.clientName,
+          advanceAmount: adv.advanceAmount,
+          advanceDate: adv.advanceDate,
+          referenceNo: adv.referenceNo,
+          idempotencyKey: adv.idempotencyKey,
+        });
+        return { adv, preview };
+      });
+  }, [parsedData, columnMapping, ngos, previewAdvance]);
+
   // Run validation and duplicate check before committing
   const handleInitiateValidation = () => {
     if (!parsedData) return;
@@ -144,7 +172,12 @@ export const DataManagementView: React.FC = () => {
       return;
     }
 
-    const { duplicates, uniqueInvoices } = checkDuplicates(validRows.map(v => v.data));
+    const rowAdvances = validRows
+      .map(r => r.stagedAdvance)
+      .filter((a): a is StagedImportAdvanceRow => Boolean(a && a.advanceAmount > 0));
+    setStagedAdvances(rowAdvances);
+
+    const { duplicates } = checkDuplicates(validRows.map(v => v.data));
 
     if (duplicates.length > 0) {
       // Prompt user with Duplicate Resolution Modal as clarified in Phase 1
@@ -155,7 +188,7 @@ export const DataManagementView: React.FC = () => {
       setDuplicateModalOpen(true);
     } else {
       // Proceed directly
-      executeCommit(validRows.map(r => r.data), [], 0);
+      executeCommit(validRows.map(r => r.data), [], 0, rowAdvances);
     }
   };
 
@@ -163,20 +196,50 @@ export const DataManagementView: React.FC = () => {
   const executeCommit = async (
     inserts: typeof stagedDuplicates[0]['invoice'][],
     updates: { id: string; data: Partial<typeof stagedDuplicates[0]['invoice']> }[],
-    skippedCount: number
+    skippedCount: number,
+    advancesToProcess: StagedImportAdvanceRow[] = stagedAdvances
   ) => {
     setImporting(true);
+    setImportAdvanceNotice(null);
     const res = await commitImport(inserts, updates, {
       fileName: fileName || 'Imported_Data.xlsx',
       fileSize: fileSize || 1024,
       totalRows: parsedData?.rawRows.length || (inserts.length + updates.length + skippedCount),
       skippedCount,
     });
+
+    if (res.success && advancesToProcess.length > 0) {
+      let processed = 0;
+      let dupBlocked = 0;
+      let flagged = 0;
+      for (const adv of advancesToProcess) {
+        const advRes = await receiveAndAllocateAdvance({
+          clientId: adv.clientId,
+          clientName: adv.clientName,
+          amount: adv.advanceAmount,
+          advanceDate: adv.advanceDate,
+          paymentMode: adv.paymentMode,
+          referenceNo: adv.referenceNo || null,
+          notes: adv.notes || null,
+          sourceModule: 'INVOICE_DUES',
+          idempotencyKey: adv.idempotencyKey,
+          autoAllocate: true,
+        });
+        if (advRes.duplicate) dupBlocked += 1;
+        else if (advRes.reviewRequired) flagged += 1;
+        else if (advRes.success) processed += 1;
+      }
+      setImportAdvanceNotice(
+        `Global Advances processed: ${processed} allocated/credited, ${flagged} flagged for manual review, ${dupBlocked} duplicate(s) blocked.`
+      );
+    }
+
     setImporting(false);
 
     if (res.success) {
       setDuplicateModalOpen(false);
       setParsedData(null);
+      setStagedAdvances([]);
       setPasteContent('');
       setActiveTab('history');
     } else {
@@ -198,7 +261,7 @@ export const DataManagementView: React.FC = () => {
       }
     });
 
-    executeCommit(toInsert, toUpdate, skipped);
+    executeCommit(toInsert, toUpdate, skipped, stagedAdvances);
   };
 
   return (
@@ -279,6 +342,15 @@ export const DataManagementView: React.FC = () => {
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center justify-between">
           <span>{uploadError}</span>
           <button onClick={() => setUploadError(null)} className="p-1 hover:text-red-900">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {importAdvanceNotice && (
+        <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+          <span>{importAdvanceNotice}</span>
+          <button onClick={() => setImportAdvanceNotice(null)} className="p-1">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -445,6 +517,60 @@ export const DataManagementView: React.FC = () => {
               </table>
             </div>
           </div>
+
+          {/* Global Client Advance Pre-Confirmation Preview for Rows with Advance Amount > 0 */}
+          {liveAdvancePreviews.length > 0 && (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 overflow-hidden">
+              <div className="px-3.5 py-2.5 border-b border-emerald-200 dark:border-emerald-900 flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                  Global Client Advance Import Preview ({liveAdvancePreviews.length} Advance Row{liveAdvancePreviews.length === 1 ? '' : 's'})
+                </span>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Checked against combined Invoice Dues + Cart Due oldest-first
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-56">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-white/70 dark:bg-slate-900/60 text-slate-500 font-semibold border-b border-emerald-200 dark:border-emerald-900">
+                    <tr>
+                      <th className="py-1.5 px-2.5">Client ID</th>
+                      <th className="py-1.5 px-2.5">Client Name</th>
+                      <th className="py-1.5 px-2.5 text-right">Inv. Due</th>
+                      <th className="py-1.5 px-2.5 text-right">Cart Due</th>
+                      <th className="py-1.5 px-2.5 text-right">Advance</th>
+                      <th className="py-1.5 px-2.5 text-right">Prop. Inv</th>
+                      <th className="py-1.5 px-2.5 text-right">Prop. Cart</th>
+                      <th className="py-1.5 px-2.5 text-right">Excess Credit</th>
+                      <th className="py-1.5 px-2.5">Check</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 bg-white dark:bg-slate-900">
+                    {liveAdvancePreviews.map(({ adv, preview }) => (
+                      <tr key={`${adv.rowIndex}-${adv.idempotencyKey}`}>
+                        <td className="py-1.5 px-2.5 font-mono font-bold">{adv.clientId || 'MISSING'}</td>
+                        <td className="py-1.5 px-2.5">{adv.clientName}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(preview.invoiceOutstanding)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(preview.cartDueOutstanding)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold text-emerald-600">{formatCurrency(adv.advanceAmount)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(preview.proposedInvoiceAllocation)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(preview.proposedCartDueAllocation)}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-amber-600">{formatCurrency(preview.excessAvailableAdvanceCredit)}</td>
+                        <td className="py-1.5 px-2.5 font-semibold">
+                          {preview.duplicateDetected ? (
+                            <span className="text-rose-600">DUPLICATE</span>
+                          ) : preview.reviewRequired ? (
+                            <span className="text-amber-600">NEEDS REVIEW</span>
+                          ) : (
+                            <span className="text-emerald-600">CLEAR</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button

@@ -380,7 +380,7 @@ WITH CHECK (auth.uid() = user_id);
 
 export const CART_DUE_SQL_MIGRATION = `-- ==============================================================================
 -- MAXPETZ CART DUE DASHBOARD - ISOLATED SUPABASE MIGRATION & TRANSACTION RPCS
--- Safe, repeatable, idempotent SQL migration for all 10 Cart Due tables + RPCs
+-- Safe, repeatable, idempotent SQL migration for all 11 Cart Due tables + RPCs
 -- ==============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -537,13 +537,30 @@ CREATE TABLE IF NOT EXISTS public.cart_due_ngo_master (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Table 24: cart_due_clinic_mappings (Verified Clinic Assignment Table)
+CREATE TABLE IF NOT EXISTS public.cart_due_clinic_mappings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    mapping_scope TEXT NOT NULL CHECK (mapping_scope IN ('CLIENT_ID', 'PROVIDER', 'RECORD')),
+    client_id TEXT,
+    provider_name TEXT,
+    record_id UUID REFERENCES public.cart_due_records(id) ON DELETE CASCADE,
+    clinic_name TEXT NOT NULL,
+    notes TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    verified_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Safe additive column migrations for existing Cart Due deployments
 ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS ngo_count INT NOT NULL DEFAULT 0;
 ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS normal_count INT NOT NULL DEFAULT 0;
 ALTER TABLE public.cart_due_import_batches ADD COLUMN IF NOT EXISTS unclassified_count INT NOT NULL DEFAULT 0;
 ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS client_type TEXT DEFAULT 'NORMAL';
 ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS ngo_name TEXT;
+ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS clinic_name TEXT;
 ALTER TABLE public.cart_due_payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+ALTER TABLE public.cart_due_payments ADD COLUMN IF NOT EXISTS recorded_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
 ALTER TABLE public.cart_due_advance_allocations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
 
 -- Safe financial CHECK constraints & unique idempotency indexes
@@ -584,17 +601,25 @@ CREATE INDEX IF NOT EXISTS idx_cart_due_records_date ON public.cart_due_records(
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_status ON public.cart_due_records(status);
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_remaining ON public.cart_due_records(remaining_amount);
 CREATE INDEX IF NOT EXISTS idx_cart_due_records_batch ON public.cart_due_records(import_batch_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_records_clinic ON public.cart_due_records(clinic_name);
+CREATE INDEX IF NOT EXISTS idx_cart_due_records_date_status ON public.cart_due_records(record_date DESC, status);
 CREATE INDEX IF NOT EXISTS idx_cart_due_import_errors_batch ON public.cart_due_import_errors(batch_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_payments_client ON public.cart_due_payments(client_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_payments_record ON public.cart_due_payments(record_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_payments_date ON public.cart_due_payments(payment_date);
 CREATE INDEX IF NOT EXISTS idx_cart_due_advances_client ON public.cart_due_advance_credits(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_allocations_client ON public.cart_due_advance_allocations(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_followups_client ON public.cart_due_followups(client_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_followups_date ON public.cart_due_followups(followup_date);
 CREATE INDEX IF NOT EXISTS idx_cart_due_followups_next_date ON public.cart_due_followups(next_followup_date);
+CREATE INDEX IF NOT EXISTS idx_cart_due_followups_status ON public.cart_due_followups(status);
 CREATE INDEX IF NOT EXISTS idx_cart_due_followup_notes_followup ON public.cart_due_followup_notes(followup_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_reminders_user ON public.cart_due_reminders(user_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_ngo_client_id ON public.cart_due_ngo_master(client_id);
 CREATE INDEX IF NOT EXISTS idx_cart_due_ngo_status ON public.cart_due_ngo_master(status);
+CREATE INDEX IF NOT EXISTS idx_cart_due_clinic_map_scope ON public.cart_due_clinic_mappings(mapping_scope, is_active);
+CREATE INDEX IF NOT EXISTS idx_cart_due_clinic_map_client ON public.cart_due_clinic_mappings(client_id);
+CREATE INDEX IF NOT EXISTS idx_cart_due_clinic_map_provider ON public.cart_due_clinic_mappings(provider_name);
 
 -- Cart Due Triggers
 DO $$
@@ -611,6 +636,9 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_cart_due_ngo_master_updated_at') THEN
         CREATE TRIGGER trg_cart_due_ngo_master_updated_at BEFORE UPDATE ON public.cart_due_ngo_master FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
     END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_cart_due_clinic_mappings_updated_at') THEN
+        CREATE TRIGGER trg_cart_due_clinic_mappings_updated_at BEFORE UPDATE ON public.cart_due_clinic_mappings FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+    END IF;
 END $$;
 
 -- Cart Due RLS
@@ -624,6 +652,7 @@ ALTER TABLE public.cart_due_followups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cart_due_followup_notes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cart_due_reminders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cart_due_ngo_master ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cart_due_clinic_mappings ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Cart Due batches manageable" ON public.cart_due_import_batches;
 CREATE POLICY "Cart Due batches manageable" ON public.cart_due_import_batches FOR ALL TO authenticated USING (true) WITH CHECK (true);
@@ -654,6 +683,9 @@ CREATE POLICY "Cart Due reminders manageable" ON public.cart_due_reminders FOR A
 
 DROP POLICY IF EXISTS "Cart Due NGO Master manageable" ON public.cart_due_ngo_master;
 CREATE POLICY "Cart Due NGO Master manageable" ON public.cart_due_ngo_master FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Cart Due clinic mappings manageable" ON public.cart_due_clinic_mappings;
+CREATE POLICY "Cart Due clinic mappings manageable" ON public.cart_due_clinic_mappings FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 -- ==============================================================================
 -- 8. ATOMIC TRANSACTION-SAFE CART DUE FINANCIAL RPC FUNCTIONS
@@ -739,11 +771,11 @@ BEGIN
 
     INSERT INTO public.cart_due_payments (
         record_id, client_id, client_name, amount, payment_date,
-        payment_method, reference_no, notes, is_advance_excess, idempotency_key
+        payment_method, reference_no, notes, is_advance_excess, idempotency_key, recorded_by
     )
     VALUES (
         p_record_id::text, v_rec.client_id, v_rec.client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
-        COALESCE(NULLIF(trim(p_payment_method), ''), 'Cash'), p_reference_no, p_notes, v_is_excess, NULLIF(trim(p_idempotency_key), '')
+        COALESCE(NULLIF(trim(p_payment_method), ''), 'Cash'), p_reference_no, p_notes, v_is_excess, NULLIF(trim(p_idempotency_key), ''), auth.uid()
     )
     RETURNING * INTO v_new_payment;
 
@@ -834,14 +866,15 @@ BEGIN
 
     INSERT INTO public.cart_due_payments (
         record_id, client_id, client_name, amount, payment_date,
-        payment_method, notes, is_advance_excess, idempotency_key
+        payment_method, notes, is_advance_excess, idempotency_key, recorded_by
     )
     VALUES (
         'advance-credit', v_clean_client_id, v_clean_client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
         COALESCE(NULLIF(trim(p_payment_method), ''), 'UPI'),
         COALESCE(NULLIF(trim(p_notes), ''), 'Direct Advance Credit Deposit'),
         TRUE,
-        NULLIF(trim(p_idempotency_key), '')
+        NULLIF(trim(p_idempotency_key), ''),
+        auth.uid()
     )
     RETURNING * INTO v_new_payment;
 
@@ -947,14 +980,15 @@ BEGIN
 
     INSERT INTO public.cart_due_payments (
         record_id, client_id, client_name, amount, payment_date,
-        payment_method, notes, is_advance_excess, idempotency_key
+        payment_method, notes, is_advance_excess, idempotency_key, recorded_by
     )
     VALUES (
         p_record_id::text, v_rec.client_id, v_rec.client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
         'Advance Credit',
         'Allocated from Advance Credit Account #' || substr(v_adv.id::text, 1, 8),
         FALSE,
-        CASE WHEN p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN 'alloc:' || trim(p_idempotency_key) ELSE NULL END
+        CASE WHEN p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN 'alloc:' || trim(p_idempotency_key) ELSE NULL END,
+        auth.uid()
     )
     RETURNING * INTO v_pmt;
 
@@ -973,6 +1007,1090 @@ GRANT EXECUTE ON FUNCTION public.cart_due_add_advance_credit(TEXT, TEXT, NUMERIC
 GRANT EXECUTE ON FUNCTION public.cart_due_allocate_advance_credit(UUID, UUID, NUMERIC, TEXT, TEXT) TO authenticated;
 `;
 
-export const SUPABASE_MIGRATION_SQL = BASE_SUPABASE_MIGRATION_SQL + '\n' + CART_DUE_SQL_MIGRATION;
+export const GLOBAL_ADVANCE_SQL_MIGRATION = `-- ==============================================================================
+-- MAXPETZ GLOBAL CLIENT ADVANCE LEDGER - SHARED ATOMIC ALLOCATION SYSTEM
+-- Safe, idempotent migration linking Invoice Dues & Cart Due via Client ID
+-- ONLY the central advance ledger is shared; Invoice Dues & Cart Due stay separate
+-- ==============================================================================
 
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE OR REPLACE FUNCTION public.handle_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Safe additive advance tracking columns on existing independent module tables
+ALTER TABLE public.invoices ADD COLUMN IF NOT EXISTS advance_allocated NUMERIC(14, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE public.cart_due_records ADD COLUMN IF NOT EXISTS advance_allocated NUMERIC(14, 2) NOT NULL DEFAULT 0.00;
+
+-- Table 25: Central Client Advance Transactions Ledger
+CREATE TABLE IF NOT EXISTS public.client_advance_transactions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_id TEXT NOT NULL, -- Stored strictly as TEXT preserving leading zeroes
+    client_name TEXT NOT NULL,
+    amount_received NUMERIC(14, 2) NOT NULL CHECK (amount_received > 0),
+    allocated_amount NUMERIC(14, 2) NOT NULL DEFAULT 0.00 CHECK (allocated_amount >= 0),
+    available_amount NUMERIC(14, 2) NOT NULL CHECK (available_amount >= 0),
+    advance_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    payment_mode TEXT NOT NULL DEFAULT 'UPI',
+    reference_no TEXT,
+    notes TEXT,
+    source_module TEXT NOT NULL DEFAULT 'MANUAL'
+        CHECK (source_module IN ('INVOICE_DUES', 'CART_DUE', 'MANUAL', 'LEGACY_MIGRATION', 'PAYMENT_EXCESS')),
+    source_import_batch_id UUID,
+    source_record_id TEXT,
+    idempotency_key TEXT,
+    dedupe_fingerprint TEXT,
+    review_status TEXT NOT NULL DEFAULT 'CLEAR'
+        CHECK (review_status IN ('CLEAR', 'NEEDS_REVIEW', 'APPROVED', 'REJECTED')),
+    review_reason TEXT,
+    reviewed_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    reviewed_at TIMESTAMPTZ,
+    created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_client_adv_conservation CHECK (round(allocated_amount + available_amount, 2) = round(amount_received, 2))
+);
+
+-- Table 26: Global Advance Allocations (Tracks Invoice Dues + Cart Due reductions separately)
+CREATE TABLE IF NOT EXISTS public.client_advance_allocations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    advance_transaction_id UUID NOT NULL REFERENCES public.client_advance_transactions(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL,
+    target_module TEXT NOT NULL CHECK (target_module IN ('INVOICE_DUES', 'CART_DUE')),
+    target_record_id UUID NOT NULL,
+    target_record_ref TEXT,
+    target_record_date DATE,
+    allocated_amount NUMERIC(14, 2) NOT NULL CHECK (allocated_amount > 0),
+    allocation_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    notes TEXT,
+    idempotency_key TEXT,
+    created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Table 27: Immutable Audit Trail for Global Advances
+CREATE TABLE IF NOT EXISTS public.client_advance_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    advance_transaction_id UUID REFERENCES public.client_advance_transactions(id) ON DELETE CASCADE,
+    client_id TEXT,
+    event_type TEXT NOT NULL CHECK (
+        event_type IN (
+            'ADVANCE_RECEIVED',
+            'ALLOCATED',
+            'FLAGGED_FOR_REVIEW',
+            'REVIEW_RESOLVED',
+            'DUPLICATE_BLOCKED',
+            'LEGACY_MIGRATED',
+            'ALLOCATION_REVERSED'
+        )
+    ),
+    details JSONB NOT NULL DEFAULT '{}'::jsonb,
+    actor_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Indexes & Unique Idempotency / Deduplication Guards
+CREATE INDEX IF NOT EXISTS idx_client_adv_txn_client_norm ON public.client_advance_transactions (upper(btrim(client_id)));
+CREATE INDEX IF NOT EXISTS idx_client_adv_txn_avail ON public.client_advance_transactions (available_amount) WHERE available_amount > 0;
+CREATE INDEX IF NOT EXISTS idx_client_adv_txn_review ON public.client_advance_transactions (review_status);
+CREATE INDEX IF NOT EXISTS idx_client_adv_txn_date ON public.client_advance_transactions (advance_date DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_client_adv_txn_idempotency
+    ON public.client_advance_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_client_adv_txn_dedupe_fp
+    ON public.client_advance_transactions(dedupe_fingerprint) WHERE dedupe_fingerprint IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_txn ON public.client_advance_allocations(advance_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_client_norm ON public.client_advance_allocations (upper(btrim(client_id)));
+CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_target ON public.client_advance_allocations(target_module, target_record_id);
+CREATE INDEX IF NOT EXISTS idx_client_adv_audit_txn ON public.client_advance_audit_logs(advance_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_client_adv_audit_created ON public.client_advance_audit_logs(created_at DESC);
+
+-- Composite indexes on invoices and cart_due_records for oldest-first lookup
+CREATE INDEX IF NOT EXISTS idx_invoices_client_norm_open
+    ON public.invoices (upper(btrim(client_id)), date ASC, id ASC) WHERE balance > 0;
+CREATE INDEX IF NOT EXISTS idx_cart_due_client_norm_open
+    ON public.cart_due_records (upper(btrim(client_id)), record_date ASC, id ASC) WHERE remaining_amount > 0;
+
+-- Updated_at Trigger
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_client_adv_txn_updated_at') THEN
+        CREATE TRIGGER trg_client_adv_txn_updated_at
+        BEFORE UPDATE ON public.client_advance_transactions
+        FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+    END IF;
+END $$;
+
+-- Row Level Security (Authenticated users only)
+ALTER TABLE public.client_advance_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.client_advance_allocations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.client_advance_audit_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Global advance txns manageable by authenticated" ON public.client_advance_transactions;
+CREATE POLICY "Global advance txns manageable by authenticated"
+    ON public.client_advance_transactions FOR ALL TO authenticated
+    USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
+
+DROP POLICY IF EXISTS "Global advance allocations manageable by authenticated" ON public.client_advance_allocations;
+CREATE POLICY "Global advance allocations manageable by authenticated"
+    ON public.client_advance_allocations FOR ALL TO authenticated
+    USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
+
+DROP POLICY IF EXISTS "Global advance audit logs readable/insertable by authenticated" ON public.client_advance_audit_logs;
+CREATE POLICY "Global advance audit logs readable/insertable by authenticated"
+    ON public.client_advance_audit_logs FOR ALL TO authenticated
+    USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
+
+-- ==============================================================================
+-- CLIENT ID NORMALIZATION & AMBIGUITY DETECTION HELPERS
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.preserve_client_id(p_val TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT regexp_replace(btrim(COALESCE(p_val, '')), '\s+', ' ', 'g');
+$$;
+
+CREATE OR REPLACE FUNCTION public.normalize_client_id(p_val TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT upper(public.preserve_client_id(p_val));
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_valid_client_id(p_val TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+IMMUTABLE
+AS $$
+    SELECT length(public.normalize_client_id(p_val)) > 0
+       AND public.normalize_client_id(p_val) NOT IN ('N/A', 'NA', 'NONE', 'NULL', '-', '--', '0', 'UNKNOWN', 'UNASSIGNED');
+$$;
+
+CREATE OR REPLACE FUNCTION public.normalize_owner_base_name(p_name TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_cleaned TEXT;
+BEGIN
+    v_cleaned := lower(regexp_replace(
+        regexp_replace(
+            regexp_replace(COALESCE(p_name, ''), '\s*\([^)]*\)\s*', ' ', 'g'),
+            '[^a-zA-Z0-9\s]', ' ', 'g'
+        ),
+        '\s+', ' ', 'g'
+    ));
+    v_cleaned := btrim(v_cleaned);
+    IF v_cleaned IN ('', 'unknown client', 'unknown') THEN
+        RETURN '';
+    END IF;
+    RETURN v_cleaned;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.detect_client_id_ambiguity(
+    p_client_id TEXT,
+    p_incoming_name TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_clean_id TEXT := public.preserve_client_id(p_client_id);
+    v_norm_id TEXT := public.normalize_client_id(p_client_id);
+    v_names TEXT[] := ARRAY[]::TEXT[];
+    v_resolved_name TEXT := NULLIF(btrim(COALESCE(p_incoming_name, '')), '');
+    v_distinct_count INT := 0;
+BEGIN
+    IF NOT public.is_valid_client_id(v_clean_id) THEN
+        RETURN jsonb_build_object(
+            'review_required', TRUE,
+            'review_reason', 'MISSING_OR_INVALID_CLIENT_ID',
+            'conflicting_names', '[]'::jsonb,
+            'resolved_name', COALESCE(v_resolved_name, 'Unknown Client')
+        );
+    END IF;
+
+    WITH all_names AS (
+        SELECT btrim(client_name) AS raw_name, public.normalize_owner_base_name(client_name) AS base_name
+        FROM public.invoices
+        WHERE public.normalize_client_id(client_id) = v_norm_id
+          AND length(public.normalize_owner_base_name(client_name)) > 0
+        UNION ALL
+        SELECT btrim(client_name) AS raw_name, public.normalize_owner_base_name(client_name) AS base_name
+        FROM public.cart_due_records
+        WHERE public.normalize_client_id(client_id) = v_norm_id
+          AND length(public.normalize_owner_base_name(client_name)) > 0
+        UNION ALL
+        SELECT btrim(p_incoming_name) AS raw_name, public.normalize_owner_base_name(p_incoming_name) AS base_name
+        WHERE length(public.normalize_owner_base_name(p_incoming_name)) > 0
+    ),
+    dedup AS (
+        SELECT DISTINCT ON (base_name) base_name, raw_name
+        FROM all_names
+        ORDER BY base_name, length(raw_name) DESC
+    )
+    SELECT COALESCE(array_agg(raw_name ORDER BY raw_name), ARRAY[]::TEXT[]), COUNT(*)
+    INTO v_names, v_distinct_count
+    FROM dedup;
+
+    IF v_resolved_name IS NULL AND array_length(v_names, 1) > 0 THEN
+        v_resolved_name := v_names[1];
+    END IF;
+
+    IF v_distinct_count > 1 THEN
+        RETURN jsonb_build_object(
+            'review_required', TRUE,
+            'review_reason', 'AMBIGUOUS_CLIENT_ID',
+            'conflicting_names', to_jsonb(v_names),
+            'resolved_name', COALESCE(v_resolved_name, 'Ambiguous Client')
+        );
+    END IF;
+
+    RETURN jsonb_build_object(
+        'review_required', FALSE,
+        'review_reason', NULL,
+        'conflicting_names', '[]'::jsonb,
+        'resolved_name', COALESCE(v_resolved_name, 'Client ' || v_clean_id)
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- GLOBAL ALLOCATION PREVIEW RPC (NO MUTATION)
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.global_preview_client_advance(
+    p_client_id TEXT,
+    p_advance_amount NUMERIC,
+    p_incoming_name TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_clean_id TEXT := public.preserve_client_id(p_client_id);
+    v_norm_id TEXT := public.normalize_client_id(p_client_id);
+    v_adv_amt NUMERIC(14, 2) := ROUND(GREATEST(0, COALESCE(p_advance_amount, 0))::numeric, 2);
+    v_id_check JSONB;
+    v_review_req BOOLEAN;
+    v_inv_out NUMERIC(14, 2) := 0;
+    v_cart_out NUMERIC(14, 2) := 0;
+    v_comb_out NUMERIC(14, 2) := 0;
+    v_rem_adv NUMERIC(14, 2);
+    v_prop_inv NUMERIC(14, 2) := 0;
+    v_prop_cart NUMERIC(14, 2) := 0;
+    v_lines JSONB := '[]'::jsonb;
+    v_row RECORD;
+    v_apply NUMERIC(14, 2);
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    v_id_check := public.detect_client_id_ambiguity(v_clean_id, p_incoming_name);
+    v_review_req := (v_id_check->>'review_required')::BOOLEAN;
+
+    IF NOT v_review_req THEN
+        SELECT COALESCE(SUM(GREATEST(0, balance)), 0)::numeric(14,2)
+        INTO v_inv_out
+        FROM public.invoices
+        WHERE public.normalize_client_id(client_id) = v_norm_id AND balance > 0;
+
+        SELECT COALESCE(SUM(GREATEST(0, remaining_amount)), 0)::numeric(14,2)
+        INTO v_cart_out
+        FROM public.cart_due_records
+        WHERE public.normalize_client_id(client_id) = v_norm_id AND remaining_amount > 0;
+
+        v_comb_out := ROUND((v_inv_out + v_cart_out)::numeric, 2);
+        v_rem_adv := v_adv_amt;
+
+        FOR v_row IN (
+            SELECT 'INVOICE_DUES'::text AS module, id, date AS record_date, invoice_no AS ref_no,
+                   clinic_name AS clinic_or_provider, balance::numeric(14,2) AS current_due
+            FROM public.invoices
+            WHERE public.normalize_client_id(client_id) = v_norm_id AND balance > 0
+            UNION ALL
+            SELECT 'CART_DUE'::text AS module, id, record_date, COALESCE('Cart #' || sr_no, 'Cart ' || substr(id::text, 1, 8)) AS ref_no,
+                   provider_name AS clinic_or_provider, remaining_amount::numeric(14,2) AS current_due
+            FROM public.cart_due_records
+            WHERE public.normalize_client_id(client_id) = v_norm_id AND remaining_amount > 0
+            ORDER BY record_date ASC, id::text ASC
+        )
+        LOOP
+            EXIT WHEN v_rem_adv <= 0;
+            v_apply := ROUND(LEAST(v_rem_adv, v_row.current_due)::numeric, 2);
+            IF v_apply > 0 THEN
+                v_lines := v_lines || jsonb_build_object(
+                    'module', v_row.module,
+                    'recordId', v_row.id,
+                    'refNo', v_row.ref_no,
+                    'recordDate', v_row.record_date,
+                    'clinicOrProvider', v_row.clinic_or_provider,
+                    'beforeOutstanding', v_row.current_due,
+                    'proposedAllocation', v_apply,
+                    'afterOutstanding', ROUND(GREATEST(0, v_row.current_due - v_apply)::numeric, 2)
+                );
+                IF v_row.module = 'INVOICE_DUES' THEN
+                    v_prop_inv := ROUND((v_prop_inv + v_apply)::numeric, 2);
+                ELSE
+                    v_prop_cart := ROUND((v_prop_cart + v_apply)::numeric, 2);
+                END IF;
+                v_rem_adv := ROUND(GREATEST(0, v_rem_adv - v_apply)::numeric, 2);
+            END IF;
+        END LOOP;
+    END IF;
+
+    RETURN jsonb_build_object(
+        'clientId', v_clean_id,
+        'normalizedClientId', v_norm_id,
+        'clientName', v_id_check->>'resolved_name',
+        'invoiceOutstanding', v_inv_out,
+        'cartDueOutstanding', v_cart_out,
+        'combinedOutstanding', v_comb_out,
+        'advanceAmount', v_adv_amt,
+        'proposedInvoiceAllocation', v_prop_inv,
+        'proposedCartDueAllocation', v_prop_cart,
+        'totalProposedAllocation', ROUND((v_prop_inv + v_prop_cart)::numeric, 2),
+        'remainingInvoiceOutstanding', ROUND(GREATEST(0, v_inv_out - v_prop_inv)::numeric, 2),
+        'remainingCartDueOutstanding', ROUND(GREATEST(0, v_cart_out - v_prop_cart)::numeric, 2),
+        'remainingCombinedOutstanding', ROUND(GREATEST(0, v_comb_out - v_prop_inv - v_prop_cart)::numeric, 2),
+        'excessAvailableAdvanceCredit', CASE WHEN v_review_req THEN v_adv_amt ELSE ROUND(GREATEST(0, v_adv_amt - v_prop_inv - v_prop_cart)::numeric, 2) END,
+        'proposedLines', v_lines,
+        'reviewRequired', v_review_req,
+        'reviewReason', v_id_check->>'review_reason',
+        'conflictingNames', v_id_check->'conflicting_names'
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- INTERNAL HELPER: LOCKED OLDEST-FIRST GLOBAL ALLOCATION ENGINE
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public._internal_allocate_client_advance(
+    p_txn_id UUID,
+    p_client_id TEXT,
+    p_budget NUMERIC,
+    p_alloc_date DATE,
+    p_notes TEXT DEFAULT NULL,
+    p_idempotency_prefix TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_norm_id TEXT := public.normalize_client_id(p_client_id);
+    v_rem NUMERIC(14, 2) := ROUND(GREATEST(0, COALESCE(p_budget, 0))::numeric, 2);
+    v_total_alloc NUMERIC(14, 2) := 0;
+    v_inv_alloc NUMERIC(14, 2) := 0;
+    v_cart_alloc NUMERIC(14, 2) := 0;
+    v_row RECORD;
+    v_apply NUMERIC(14, 2);
+    v_next_bal NUMERIC(14, 2);
+    v_alloc_rec public.client_advance_allocations%ROWTYPE;
+    v_allocs JSONB := '[]'::jsonb;
+    v_inv_ids UUID[] := ARRAY[]::UUID[];
+    v_cart_ids UUID[] := ARRAY[]::UUID[];
+BEGIN
+    IF v_rem <= 0 OR NOT public.is_valid_client_id(p_client_id) THEN
+        RETURN jsonb_build_object(
+            'allocated_total', 0,
+            'invoice_allocated', 0,
+            'cart_allocated', 0,
+            'allocations', '[]'::jsonb
+        );
+    END IF;
+
+    -- Lock candidate invoice & cart due rows FOR UPDATE before iterating
+    PERFORM 1 FROM public.invoices WHERE public.normalize_client_id(client_id) = v_norm_id AND balance > 0 FOR UPDATE;
+    PERFORM 1 FROM public.cart_due_records WHERE public.normalize_client_id(client_id) = v_norm_id AND remaining_amount > 0 FOR UPDATE;
+
+    FOR v_row IN (
+        SELECT 'INVOICE_DUES'::text AS module, id, date AS record_date, invoice_no AS ref_no, balance::numeric(14,2) AS current_due
+        FROM public.invoices
+        WHERE public.normalize_client_id(client_id) = v_norm_id AND balance > 0
+        UNION ALL
+        SELECT 'CART_DUE'::text AS module, id, record_date, COALESCE('Cart #' || sr_no, 'Cart ' || substr(id::text, 1, 8)) AS ref_no, remaining_amount::numeric(14,2) AS current_due
+        FROM public.cart_due_records
+        WHERE public.normalize_client_id(client_id) = v_norm_id AND remaining_amount > 0
+        ORDER BY record_date ASC, id::text ASC
+    )
+    LOOP
+        EXIT WHEN v_rem <= 0;
+        v_apply := ROUND(LEAST(v_rem, v_row.current_due)::numeric, 2);
+        CONTINUE WHEN v_apply <= 0;
+
+        IF v_row.module = 'INVOICE_DUES' THEN
+            v_next_bal := ROUND(GREATEST(0, v_row.current_due - v_apply)::numeric, 2);
+            UPDATE public.invoices
+            SET balance = v_next_bal,
+                advance_allocated = ROUND((COALESCE(advance_allocated, 0) + v_apply)::numeric, 2),
+                status = CASE WHEN v_next_bal = 0 THEN 'Paid' ELSE 'Partial' END,
+                updated_at = NOW()
+            WHERE id = v_row.id;
+
+            v_inv_alloc := ROUND((v_inv_alloc + v_apply)::numeric, 2);
+            v_inv_ids := array_append(v_inv_ids, v_row.id);
+        ELSE
+            v_next_bal := ROUND(GREATEST(0, v_row.current_due - v_apply)::numeric, 2);
+            UPDATE public.cart_due_records
+            SET paid_amount = ROUND((paid_amount + v_apply)::numeric, 2),
+                remaining_amount = v_next_bal,
+                advance_allocated = ROUND((COALESCE(advance_allocated, 0) + v_apply)::numeric, 2),
+                status = CASE WHEN v_next_bal = 0 THEN 'Paid' ELSE 'Partial' END,
+                updated_at = NOW()
+            WHERE id = v_row.id;
+
+            v_cart_alloc := ROUND((v_cart_alloc + v_apply)::numeric, 2);
+            v_cart_ids := array_append(v_cart_ids, v_row.id);
+        END IF;
+
+        INSERT INTO public.client_advance_allocations (
+            advance_transaction_id, client_id, target_module, target_record_id,
+            target_record_ref, target_record_date, allocated_amount, allocation_date,
+            notes, idempotency_key, created_by
+        )
+        VALUES (
+            p_txn_id,
+            public.preserve_client_id(p_client_id),
+            v_row.module,
+            v_row.id,
+            v_row.ref_no,
+            v_row.record_date,
+            v_apply,
+            COALESCE(p_alloc_date, CURRENT_DATE),
+            COALESCE(NULLIF(btrim(p_notes), ''), 'Global oldest-first advance allocation'),
+            CASE WHEN p_idempotency_prefix IS NOT NULL THEN p_idempotency_prefix || ':' || v_row.module || ':' || v_row.id::text ELSE NULL END,
+            auth.uid()
+        )
+        RETURNING * INTO v_alloc_rec;
+
+        v_allocs := v_allocs || to_jsonb(v_alloc_rec);
+        v_total_alloc := ROUND((v_total_alloc + v_apply)::numeric, 2);
+        v_rem := ROUND(GREATEST(0, v_rem - v_apply)::numeric, 2);
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'allocated_total', v_total_alloc,
+        'invoice_allocated', v_inv_alloc,
+        'cart_allocated', v_cart_alloc,
+        'allocations', v_allocs,
+        'updated_invoice_ids', to_jsonb(v_inv_ids),
+        'updated_cart_ids', to_jsonb(v_cart_ids)
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- ATOMIC GLOBAL RECEIVE & ALLOCATE RPC
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.global_receive_and_allocate_advance(
+    p_client_id TEXT,
+    p_client_name TEXT,
+    p_amount NUMERIC,
+    p_advance_date DATE DEFAULT CURRENT_DATE,
+    p_payment_mode TEXT DEFAULT 'UPI',
+    p_reference_no TEXT DEFAULT NULL,
+    p_notes TEXT DEFAULT NULL,
+    p_source_module TEXT DEFAULT 'MANUAL',
+    p_source_batch_id UUID DEFAULT NULL,
+    p_source_record_id TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL,
+    p_auto_allocate BOOLEAN DEFAULT TRUE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_clean_id TEXT := public.preserve_client_id(p_client_id);
+    v_norm_id TEXT := public.normalize_client_id(p_client_id);
+    v_amt NUMERIC(14, 2) := ROUND(COALESCE(p_amount, 0)::numeric, 2);
+    v_adv_date DATE := COALESCE(p_advance_date, CURRENT_DATE);
+    v_clean_ref TEXT := NULLIF(btrim(COALESCE(p_reference_no, '')), '');
+    v_idem TEXT := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
+    v_fp TEXT := NULL;
+    v_existing public.client_advance_transactions%ROWTYPE;
+    v_id_check JSONB;
+    v_review_req BOOLEAN;
+    v_txn public.client_advance_transactions%ROWTYPE;
+    v_alloc_result JSONB := jsonb_build_object('allocated_total', 0, 'invoice_allocated', 0, 'cart_allocated', 0, 'allocations', '[]'::jsonb);
+    v_alloc_total NUMERIC(14, 2) := 0;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    IF v_amt <= 0 THEN
+        RAISE EXCEPTION 'Advance amount must be greater than zero';
+    END IF;
+
+    -- Acquire deterministic per-client advisory transaction lock
+    PERFORM pg_advisory_xact_lock(hashtext('adv_' || COALESCE(NULLIF(v_norm_id, ''), '__NO_ID__')));
+
+    -- 1. Idempotency check
+    IF v_idem IS NOT NULL THEN
+        SELECT * INTO v_existing FROM public.client_advance_transactions WHERE idempotency_key = v_idem LIMIT 1;
+        IF FOUND THEN
+            INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+            VALUES (v_existing.id, v_existing.client_id, 'DUPLICATE_BLOCKED', jsonb_build_object('reason', 'IDEMPOTENCY_KEY', 'idempotency_key', v_idem), auth.uid());
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'duplicate_reason', 'Duplicate submission blocked by idempotency key',
+                'review_required', v_existing.review_status = 'NEEDS_REVIEW',
+                'transaction', to_jsonb(v_existing),
+                'allocations', '[]'::jsonb
+            );
+        END IF;
+    END IF;
+
+    -- 2. Verified Reference duplicate check (never false-blocks distinct advances of same amount without identical reference)
+    IF v_clean_ref IS NOT NULL THEN
+        v_fp := COALESCE(NULLIF(v_norm_id, ''), 'NO_ID') || '|REF:' || upper(v_clean_ref) || '|' || v_adv_date::text || '|' || to_char(v_amt, 'FM999999999990.00');
+        SELECT * INTO v_existing FROM public.client_advance_transactions WHERE dedupe_fingerprint = v_fp LIMIT 1;
+        IF FOUND THEN
+            INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+            VALUES (v_existing.id, v_existing.client_id, 'DUPLICATE_BLOCKED', jsonb_build_object('reason', 'DUPLICATE_REFERENCE', 'reference_no', v_clean_ref), auth.uid());
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'duplicate_reason', 'Duplicate advance reference ' || v_clean_ref || ' already recorded for this client',
+                'review_required', v_existing.review_status = 'NEEDS_REVIEW',
+                'transaction', to_jsonb(v_existing),
+                'allocations', '[]'::jsonb
+            );
+        END IF;
+    END IF;
+
+    -- 3. Client ID validation & Ambiguity detection
+    v_id_check := public.detect_client_id_ambiguity(v_clean_id, p_client_name);
+    v_review_req := (v_id_check->>'review_required')::BOOLEAN;
+
+    INSERT INTO public.client_advance_transactions (
+        client_id, client_name, amount_received, allocated_amount, available_amount,
+        advance_date, payment_mode, reference_no, notes, source_module,
+        source_import_batch_id, source_record_id, idempotency_key, dedupe_fingerprint,
+        review_status, review_reason, created_by
+    )
+    VALUES (
+        v_clean_id,
+        v_id_check->>'resolved_name',
+        v_amt,
+        0.00,
+        v_amt,
+        v_adv_date,
+        COALESCE(NULLIF(btrim(p_payment_mode), ''), 'UPI'),
+        v_clean_ref,
+        NULLIF(btrim(COALESCE(p_notes, '')), ''),
+        COALESCE(NULLIF(btrim(p_source_module), ''), 'MANUAL'),
+        p_source_batch_id,
+        p_source_record_id,
+        v_idem,
+        v_fp,
+        CASE WHEN v_review_req THEN 'NEEDS_REVIEW' ELSE 'CLEAR' END,
+        CASE
+            WHEN v_id_check->>'review_reason' = 'MISSING_OR_INVALID_CLIENT_ID' THEN 'Missing or invalid Client ID'
+            WHEN v_id_check->>'review_reason' = 'AMBIGUOUS_CLIENT_ID' THEN 'Ambiguous Client ID conflicting names: ' || (v_id_check->>'conflicting_names')
+            ELSE NULL
+        END,
+        auth.uid()
+    )
+    RETURNING * INTO v_txn;
+
+    IF v_review_req THEN
+        INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+        VALUES (v_txn.id, v_clean_id, 'FLAGGED_FOR_REVIEW', v_id_check, auth.uid());
+
+        RETURN jsonb_build_object(
+            'duplicate', FALSE,
+            'review_required', TRUE,
+            'review_reason', v_id_check->>'review_reason',
+            'transaction', to_jsonb(v_txn),
+            'allocations', '[]'::jsonb
+        );
+    END IF;
+
+    -- 4. Auto-allocate oldest first across BOTH modules if enabled
+    IF COALESCE(p_auto_allocate, TRUE) THEN
+        v_alloc_result := public._internal_allocate_client_advance(
+            v_txn.id,
+            v_clean_id,
+            v_amt,
+            v_adv_date,
+            p_notes,
+            v_idem
+        );
+        v_alloc_total := COALESCE((v_alloc_result->>'allocated_total')::NUMERIC(14,2), 0);
+
+        IF v_alloc_total > 0 THEN
+            UPDATE public.client_advance_transactions
+            SET allocated_amount = v_alloc_total,
+                available_amount = ROUND((amount_received - v_alloc_total)::numeric, 2),
+                updated_at = NOW()
+            WHERE id = v_txn.id
+            RETURNING * INTO v_txn;
+        END IF;
+    END IF;
+
+    INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+    VALUES (
+        v_txn.id,
+        v_clean_id,
+        CASE WHEN v_alloc_total > 0 THEN 'ALLOCATED' ELSE 'ADVANCE_RECEIVED' END,
+        jsonb_build_object(
+            'amount_received', v_amt,
+            'allocated_total', v_alloc_total,
+            'invoice_allocated', v_alloc_result->'invoice_allocated',
+            'cart_allocated', v_alloc_result->'cart_allocated',
+            'available_amount', v_txn.available_amount,
+            'source_module', v_txn.source_module
+        ),
+        auth.uid()
+    );
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'review_required', FALSE,
+        'transaction', to_jsonb(v_txn),
+        'allocations', v_alloc_result->'allocations',
+        'invoice_allocated', v_alloc_result->'invoice_allocated',
+        'cart_allocated', v_alloc_result->'cart_allocated'
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- ATOMIC ALLOCATE EXISTING AVAILABLE ADVANCE CREDIT (FOR FUTURE OR REMAINING DUES)
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.global_allocate_existing_advance(
+    p_transaction_id UUID,
+    p_max_amount NUMERIC DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL,
+    p_notes TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_txn public.client_advance_transactions%ROWTYPE;
+    v_budget NUMERIC(14, 2);
+    v_alloc_result JSONB;
+    v_alloc_now NUMERIC(14, 2);
+    v_idem TEXT := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT * INTO v_txn FROM public.client_advance_transactions WHERE id = p_transaction_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Advance transaction not found';
+    END IF;
+
+    IF v_txn.review_status IN ('NEEDS_REVIEW', 'REJECTED') THEN
+        RAISE EXCEPTION 'Advance transaction requires manual review resolution before allocation';
+    END IF;
+    IF v_txn.available_amount <= 0 THEN
+        RAISE EXCEPTION 'No available advance credit remaining on this transaction';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('adv_' || public.normalize_client_id(v_txn.client_id)));
+
+    v_budget := CASE
+        WHEN p_max_amount IS NOT NULL AND p_max_amount > 0 THEN ROUND(LEAST(v_txn.available_amount, p_max_amount)::numeric, 2)
+        ELSE v_txn.available_amount
+    END;
+
+    v_alloc_result := public._internal_allocate_client_advance(
+        v_txn.id,
+        v_txn.client_id,
+        v_budget,
+        CURRENT_DATE,
+        p_notes,
+        v_idem
+    );
+
+    v_alloc_now := COALESCE((v_alloc_result->>'allocated_total')::NUMERIC(14,2), 0);
+
+    IF v_alloc_now > 0 THEN
+        UPDATE public.client_advance_transactions
+        SET allocated_amount = ROUND((allocated_amount + v_alloc_now)::numeric, 2),
+            available_amount = ROUND((amount_received - (allocated_amount + v_alloc_now))::numeric, 2),
+            updated_at = NOW()
+        WHERE id = v_txn.id
+        RETURNING * INTO v_txn;
+
+        INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+        VALUES (
+            v_txn.id,
+            v_txn.client_id,
+            'ALLOCATED',
+            jsonb_build_object(
+                'allocated_now', v_alloc_now,
+                'invoice_allocated', v_alloc_result->'invoice_allocated',
+                'cart_allocated', v_alloc_result->'cart_allocated',
+                'remaining_available', v_txn.available_amount
+            ),
+            auth.uid()
+        );
+    END IF;
+
+    RETURN jsonb_build_object(
+        'transaction', to_jsonb(v_txn),
+        'allocated_total', v_alloc_now,
+        'allocations', v_alloc_result->'allocations'
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- RESOLVE FLAGGED CLIENT ID / AMBIGUITY MANUAL REVIEW RPC
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.global_resolve_advance_review(
+    p_transaction_id UUID,
+    p_resolved_client_id TEXT,
+    p_action TEXT, -- 'APPROVE' | 'REJECT'
+    p_auto_allocate BOOLEAN DEFAULT TRUE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_txn public.client_advance_transactions%ROWTYPE;
+    v_clean_id TEXT := public.preserve_client_id(p_resolved_client_id);
+    v_alloc_result JSONB := jsonb_build_object('allocated_total', 0, 'allocations', '[]'::jsonb);
+    v_alloc_now NUMERIC(14, 2) := 0;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT * INTO v_txn FROM public.client_advance_transactions WHERE id = p_transaction_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Advance transaction not found';
+    END IF;
+    IF v_txn.review_status <> 'NEEDS_REVIEW' THEN
+        RAISE EXCEPTION 'Only NEEDS_REVIEW transactions can be resolved here';
+    END IF;
+
+    IF upper(btrim(p_action)) = 'REJECT' THEN
+        UPDATE public.client_advance_transactions
+        SET review_status = 'REJECTED',
+            reviewed_by = auth.uid(),
+            reviewed_at = NOW(),
+            updated_at = NOW()
+        WHERE id = p_transaction_id
+        RETURNING * INTO v_txn;
+
+        INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+        VALUES (v_txn.id, v_txn.client_id, 'REVIEW_RESOLVED', jsonb_build_object('action', 'REJECTED'), auth.uid());
+
+        RETURN jsonb_build_object('transaction', to_jsonb(v_txn), 'allocations', '[]'::jsonb);
+    END IF;
+
+    IF NOT public.is_valid_client_id(v_clean_id) THEN
+        RAISE EXCEPTION 'A valid Client ID is required to approve this advance';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('adv_' || public.normalize_client_id(v_clean_id)));
+
+    UPDATE public.client_advance_transactions
+    SET client_id = v_clean_id,
+        review_status = 'APPROVED',
+        reviewed_by = auth.uid(),
+        reviewed_at = NOW(),
+        updated_at = NOW()
+    WHERE id = p_transaction_id
+    RETURNING * INTO v_txn;
+
+    IF COALESCE(p_auto_allocate, TRUE) AND v_txn.available_amount > 0 THEN
+        v_alloc_result := public._internal_allocate_client_advance(
+            v_txn.id,
+            v_clean_id,
+            v_txn.available_amount,
+            CURRENT_DATE,
+            'Allocated after manual Client ID review verification',
+            'review:' || v_txn.id::text
+        );
+        v_alloc_now := COALESCE((v_alloc_result->>'allocated_total')::NUMERIC(14,2), 0);
+        IF v_alloc_now > 0 THEN
+            UPDATE public.client_advance_transactions
+            SET allocated_amount = ROUND((allocated_amount + v_alloc_now)::numeric, 2),
+                available_amount = ROUND((amount_received - (allocated_amount + v_alloc_now))::numeric, 2),
+                updated_at = NOW()
+            WHERE id = v_txn.id
+            RETURNING * INTO v_txn;
+        END IF;
+    END IF;
+
+    INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+    VALUES (
+        v_txn.id,
+        v_clean_id,
+        'REVIEW_RESOLVED',
+        jsonb_build_object('action', 'APPROVED', 'resolved_client_id', v_clean_id, 'allocated_now', v_alloc_now),
+        auth.uid()
+    );
+
+    RETURN jsonb_build_object(
+        'transaction', to_jsonb(v_txn),
+        'allocations', v_alloc_result->'allocations'
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- LEGACY CART DUE ADVANCE RECONCILIATION (SAFE ONE-TIME BRIDGE WITHOUT DOUBLE COUNT)
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.reconcile_legacy_advances_to_central_ledger()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_leg RECORD;
+    v_idem TEXT;
+    v_txn_id UUID;
+    v_migrated INT := 0;
+    v_skipped INT := 0;
+    v_total_amt NUMERIC(14, 2) := 0;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    FOR v_leg IN (
+        SELECT * FROM public.cart_due_advance_credits WHERE available_credit > 0 ORDER BY created_at ASC
+    )
+    LOOP
+        v_idem := 'legacy_cart_adv:' || v_leg.id::text;
+        IF EXISTS (SELECT 1 FROM public.client_advance_transactions WHERE idempotency_key = v_idem) THEN
+            v_skipped := v_skipped + 1;
+            CONTINUE;
+        END IF;
+
+        INSERT INTO public.client_advance_transactions (
+            client_id, client_name, amount_received, allocated_amount, available_amount,
+            advance_date, payment_mode, notes, source_module, source_record_id,
+            idempotency_key, review_status, created_by
+        )
+        VALUES (
+            public.preserve_client_id(v_leg.client_id),
+            v_leg.client_name,
+            ROUND(v_leg.available_credit::numeric, 2),
+            0.00,
+            ROUND(v_leg.available_credit::numeric, 2),
+            v_leg.created_at::date,
+            'Legacy Credit',
+            'Reconciled unused balance from legacy Cart Due Advance Credits without re-counting prior allocations',
+            'LEGACY_MIGRATION',
+            v_leg.id::text,
+            v_idem,
+            CASE WHEN public.is_valid_client_id(v_leg.client_id) THEN 'CLEAR' ELSE 'NEEDS_REVIEW' END,
+            auth.uid()
+        )
+        RETURNING id INTO v_txn_id;
+
+        -- Zero legacy available pool after safe migration so balances are never double-counted
+        UPDATE public.cart_due_advance_credits
+        SET used_credit = total_credit,
+            available_credit = 0.00,
+            updated_at = NOW()
+        WHERE id = v_leg.id;
+
+        INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+        VALUES (
+            v_txn_id,
+            v_leg.client_id,
+            'LEGACY_MIGRATED',
+            jsonb_build_object('legacy_credit_id', v_leg.id, 'migrated_available_credit', v_leg.available_credit),
+            auth.uid()
+        );
+
+        v_migrated := v_migrated + 1;
+        v_total_amt := ROUND((v_total_amt + v_leg.available_credit)::numeric, 2);
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'migrated_count', v_migrated,
+        'skipped_count', v_skipped,
+        'migrated_amount', v_total_amt
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- UPGRADED CART DUE PAYMENT RPC: ROUTES EXCESS TO CENTRAL GLOBAL ADVANCE LEDGER
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.cart_due_record_payment(
+    p_record_id UUID,
+    p_amount NUMERIC,
+    p_payment_method TEXT,
+    p_reference_no TEXT DEFAULT NULL,
+    p_notes TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_rec public.cart_due_records%ROWTYPE;
+    v_existing_payment public.cart_due_payments%ROWTYPE;
+    v_new_payment public.cart_due_payments%ROWTYPE;
+    v_amount_to_due NUMERIC(14, 2);
+    v_excess NUMERIC(14, 2);
+    v_is_excess BOOLEAN;
+    v_next_paid NUMERIC(14, 2);
+    v_next_remaining NUMERIC(14, 2);
+    v_next_status TEXT;
+    v_clean_client_id TEXT;
+    v_global_res JSONB := NULL;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    IF p_amount IS NULL OR p_amount <= 0 THEN
+        RAISE EXCEPTION 'Payment amount must be greater than zero';
+    END IF;
+
+    IF p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN
+        SELECT * INTO v_existing_payment
+        FROM public.cart_due_payments
+        WHERE idempotency_key = trim(p_idempotency_key)
+        LIMIT 1;
+
+        IF FOUND THEN
+            SELECT * INTO v_rec FROM public.cart_due_records WHERE id = p_record_id;
+            RETURN jsonb_build_object(
+                'duplicate', TRUE,
+                'record', to_jsonb(v_rec),
+                'payment', to_jsonb(v_existing_payment),
+                'advance_credit', NULL,
+                'is_excess', v_existing_payment.is_advance_excess,
+                'excess_amount', 0
+            );
+        END IF;
+    END IF;
+
+    SELECT * INTO v_rec
+    FROM public.cart_due_records
+    WHERE id = p_record_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Cart Due record not found';
+    END IF;
+
+    v_clean_client_id := public.preserve_client_id(v_rec.client_id);
+    IF public.is_valid_client_id(v_clean_client_id) THEN
+        PERFORM pg_advisory_xact_lock(hashtext('adv_' || public.normalize_client_id(v_clean_client_id)));
+    END IF;
+
+    v_amount_to_due := LEAST(ROUND(p_amount::numeric, 2), v_rec.remaining_amount);
+    v_excess := GREATEST(0, ROUND((p_amount - v_rec.remaining_amount)::numeric, 2));
+    v_is_excess := v_excess > 0;
+    v_next_paid := ROUND((v_rec.paid_amount + v_amount_to_due)::numeric, 2);
+    v_next_remaining := ROUND(GREATEST(0, v_rec.remaining_amount - v_amount_to_due)::numeric, 2);
+    v_next_status := CASE WHEN v_next_remaining = 0 THEN 'Paid' ELSE 'Partial' END;
+
+    UPDATE public.cart_due_records
+    SET paid_amount = v_next_paid,
+        remaining_amount = v_next_remaining,
+        status = v_next_status,
+        updated_at = NOW()
+    WHERE id = p_record_id
+    RETURNING * INTO v_rec;
+
+    INSERT INTO public.cart_due_payments (
+        record_id, client_id, client_name, amount, payment_date,
+        payment_method, reference_no, notes, is_advance_excess, idempotency_key, recorded_by
+    )
+    VALUES (
+        p_record_id::text, v_rec.client_id, v_rec.client_name, ROUND(p_amount::numeric, 2), CURRENT_DATE,
+        COALESCE(NULLIF(trim(p_payment_method), ''), 'Cash'), p_reference_no, p_notes, v_is_excess, NULLIF(trim(p_idempotency_key), ''), auth.uid()
+    )
+    RETURNING * INTO v_new_payment;
+
+    IF v_is_excess THEN
+        -- Route excess into the unified Global Client Advance Ledger and allocate oldest-first across Invoice Dues & Cart Due
+        v_global_res := public.global_receive_and_allocate_advance(
+            v_clean_client_id,
+            v_rec.client_name,
+            v_excess,
+            CURRENT_DATE,
+            COALESCE(NULLIF(trim(p_payment_method), ''), 'UPI'),
+            CASE WHEN p_reference_no IS NOT NULL AND length(trim(p_reference_no)) > 0 THEN trim(p_reference_no) || '-EXCESS' ELSE NULL END,
+            COALESCE(NULLIF(trim(p_notes), ''), 'Excess payment from Cart Due record #' || COALESCE(v_rec.sr_no, v_rec.id::text)),
+            'PAYMENT_EXCESS',
+            NULL,
+            p_record_id::text,
+            CASE WHEN p_idempotency_key IS NOT NULL AND length(trim(p_idempotency_key)) > 0 THEN 'excess:' || trim(p_idempotency_key) ELSE NULL END,
+            TRUE
+        );
+    END IF;
+
+    RETURN jsonb_build_object(
+        'duplicate', FALSE,
+        'record', to_jsonb(v_rec),
+        'payment', to_jsonb(v_new_payment),
+        'advance_credit', NULL,
+        'global_advance', v_global_res,
+        'is_excess', v_is_excess,
+        'excess_amount', v_excess
+    );
+END;
+$$;
+
+-- Restrict PUBLIC execute and grant only to authenticated users
+REVOKE ALL ON FUNCTION public.detect_client_id_ambiguity(TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_preview_client_advance(TEXT, NUMERIC, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._internal_allocate_client_advance(UUID, TEXT, NUMERIC, DATE, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_receive_and_allocate_advance(TEXT, TEXT, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_resolve_advance_review(UUID, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.reconcile_legacy_advances_to_central_ledger() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.detect_client_id_ambiguity(TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_preview_client_advance(TEXT, NUMERIC, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_receive_and_allocate_advance(TEXT, TEXT, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, TEXT, BOOLEAN) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_resolve_advance_review(UUID, TEXT, TEXT, BOOLEAN) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_legacy_advances_to_central_ledger() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT, TEXT, TEXT) TO authenticated;
+`;
+
+export const SUPABASE_MIGRATION_SQL =
+  BASE_SUPABASE_MIGRATION_SQL + '\n' + CART_DUE_SQL_MIGRATION + '\n' + GLOBAL_ADVANCE_SQL_MIGRATION;
 

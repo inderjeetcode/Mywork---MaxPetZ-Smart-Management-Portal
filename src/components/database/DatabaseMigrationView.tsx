@@ -14,25 +14,35 @@ import {
   XCircle,
   Play
 } from 'lucide-react';
-import { SUPABASE_MIGRATION_SQL, CART_DUE_SQL_MIGRATION } from '../../lib/sqlMigration';
-import { 
-  runComprehensiveConnectionTest, 
+import {
+  SUPABASE_MIGRATION_SQL,
+  CART_DUE_SQL_MIGRATION,
+  GLOBAL_ADVANCE_SQL_MIGRATION,
+} from '../../lib/sqlMigration';
+import {
+  runComprehensiveConnectionTest,
   verifyCartDuePersistence,
-  DetailedConnectionTest, 
+  DetailedConnectionTest,
   CartDuePersistenceVerification,
   CART_DUE_TABLES,
-  cleanSupabaseUrl 
+  GLOBAL_ADVANCE_TABLES,
+  cleanSupabaseUrl,
 } from '../../lib/supabase';
 
 export const DatabaseMigrationView: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<DetailedConnectionTest | null>(null);
-  const [sqlViewMode, setSqlViewMode] = useState<'cart_due' | 'full'>('cart_due');
+  const [sqlViewMode, setSqlViewMode] = useState<'global_advance' | 'cart_due' | 'full'>('global_advance');
   const [verifyingPersistence, setVerifyingPersistence] = useState(false);
   const [verificationResult, setVerificationResult] = useState<CartDuePersistenceVerification | null>(null);
 
-  const activeSql = sqlViewMode === 'cart_due' ? CART_DUE_SQL_MIGRATION : SUPABASE_MIGRATION_SQL;
+  const activeSql =
+    sqlViewMode === 'global_advance'
+      ? GLOBAL_ADVANCE_SQL_MIGRATION
+      : sqlViewMode === 'cart_due'
+      ? CART_DUE_SQL_MIGRATION
+      : SUPABASE_MIGRATION_SQL;
 
   const runDiagnostics = async () => {
     setTesting(true);
@@ -63,9 +73,12 @@ export const DatabaseMigrationView: React.FC = () => {
     const blob = new Blob([activeSql], { type: 'text/plain;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = sqlViewMode === 'cart_due'
-      ? 'maxpetz_cart_due_supabase_migration.sql'
-      : 'maxpetz_supabase_migration.sql';
+    link.download =
+      sqlViewMode === 'global_advance'
+        ? 'maxpetz_global_client_advance_migration.sql'
+        : sqlViewMode === 'cart_due'
+        ? 'maxpetz_cart_due_supabase_migration.sql'
+        : 'maxpetz_supabase_migration.sql';
     link.click();
   };
 
@@ -90,7 +103,7 @@ export const DatabaseMigrationView: React.FC = () => {
                     ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                     : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                 }`}>
-                  {testResult?.databaseConnected && testResult?.cartDueConnected ? 'All 10 Cart Due Tables Connected' : 'Schema Pending'}
+                  {testResult?.databaseConnected && testResult?.cartDueConnected ? 'All 11 Cart Due Tables Connected' : 'Schema Pending'}
                 </span>
                 {testResult?.cartDueConnected && (
                   <span className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
@@ -98,7 +111,18 @@ export const DatabaseMigrationView: React.FC = () => {
                       ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                       : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                   }`}>
-                    {testResult.cartDueRpcReady ? 'Atomic RPCs Active' : 'RPC Upgrade Pending'}
+                    {testResult.cartDueRpcReady ? 'Cart RPCs Active' : 'Cart RPC Upgrade Pending'}
+                  </span>
+                )}
+                {testResult && (
+                  <span className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${
+                    testResult.globalAdvanceConnected && testResult.globalAdvanceRpcReady
+                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  }`}>
+                    {testResult.globalAdvanceConnected && testResult.globalAdvanceRpcReady
+                      ? 'Global Advance Ledger Active'
+                      : 'Global Advance SQL Pending'}
                   </span>
                 )}
               </h2>
@@ -150,7 +174,7 @@ export const DatabaseMigrationView: React.FC = () => {
             <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
             <div>
               <strong className="font-semibold">Cart Due Atomic Financial RPC Upgrade Available:</strong>{' '}
-              All 10 Cart Due tables exist, but the latest transactional RPCs (`cart_due_record_payment`, `cart_due_add_advance_credit`, `cart_due_allocate_advance_credit`) and `idempotency_key` columns have not been applied yet. Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
+              All 11 Cart Due tables exist, but the latest transactional RPCs (`cart_due_record_payment`, `cart_due_add_advance_credit`, `cart_due_allocate_advance_credit`) and `idempotency_key` columns have not been applied yet. Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
             </div>
           </div>
         )}
@@ -237,7 +261,7 @@ export const DatabaseMigrationView: React.FC = () => {
             </div>
 
             <div className="font-semibold text-slate-700 dark:text-slate-300 pt-1">
-              Isolated Cart Due Tables (10 Tables + Transactional RPCs):
+              Isolated Cart Due Tables (11 Tables + Transactional RPCs):
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 font-mono text-[11px]">
@@ -249,6 +273,27 @@ export const DatabaseMigrationView: React.FC = () => {
                   </div>
                 </div>
               ))}
+            </div>
+
+            <div className="font-semibold text-slate-700 dark:text-slate-300 pt-1">
+              Central Global Client Advance Ledger (3 Shared Tables + Atomic Cross-Module RPCs):
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+              {GLOBAL_ADVANCE_TABLES.map(tbl => (
+                <div key={tbl} className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div className="text-slate-400 text-[10px] truncate" title={tbl}>{tbl}</div>
+                  <div className={`font-bold ${testResult.globalAdvanceTablesFound[tbl] ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {testResult.globalAdvanceTablesFound[tbl] ? 'PASS (Exists)' : 'NEEDS SQL'}
+                  </div>
+                </div>
+              ))}
+              <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                <div className="text-slate-400 text-[10px] truncate">global_preview / allocate RPCs</div>
+                <div className={`font-bold ${testResult.globalAdvanceRpcReady ? 'text-emerald-600' : 'text-amber-600'}`}>
+                  {testResult.globalAdvanceRpcReady ? 'PASS (Ready)' : 'NEEDS SQL'}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -263,14 +308,27 @@ export const DatabaseMigrationView: React.FC = () => {
               <span>PostgreSQL Database Migration Script</span>
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {sqlViewMode === 'cart_due'
-                ? 'Standalone Cart Due migration covering 10 isolated tables, financial constraints, RLS, and atomic RPCs.'
-                : 'Complete 23-table portal schema covering Invoice Dues, NGO Master, My Tasks, and Cart Due.'}
+              {sqlViewMode === 'global_advance'
+                ? 'Central Global Client Advance Ledger SQL (3 tables, ambiguity/duplicate checks, atomic cross-module allocation RPCs, and legacy reconciliation).'
+                : sqlViewMode === 'cart_due'
+                ? 'Standalone Cart Due migration covering 11 isolated tables (incl. Verified Clinic Mapping), financial constraints, RLS, and atomic RPCs.'
+                : 'Complete 27-table portal schema covering Invoice Dues, NGO Master, My Tasks, Cart Due, and Global Client Advances.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setSqlViewMode('global_advance')}
+                className={`px-2.5 py-1 rounded-md transition-colors ${
+                  sqlViewMode === 'global_advance'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Global Advance SQL (3 Tables + RPCs)
+              </button>
               <button
                 type="button"
                 onClick={() => setSqlViewMode('cart_due')}
@@ -280,7 +338,7 @@ export const DatabaseMigrationView: React.FC = () => {
                     : 'text-slate-500'
                 }`}
               >
-                Cart Due SQL (10 Tables + RPCs)
+                Cart Due SQL (11 Tables)
               </button>
               <button
                 type="button"
@@ -291,7 +349,7 @@ export const DatabaseMigrationView: React.FC = () => {
                     : 'text-slate-500'
                 }`}
               >
-                Full Portal SQL (23 Tables)
+                Full Portal SQL (27 Tables)
               </button>
             </div>
 

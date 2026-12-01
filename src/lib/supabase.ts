@@ -60,10 +60,13 @@ export interface DetailedConnectionTest {
   writeStatus: 'PASS' | 'FAIL';
   writeError?: string;
   databaseConnected: boolean; // True ONLY if real DB tables respond successfully
-  cartDueConnected: boolean; // True if all 10 cart_due_* tables exist and respond
+  cartDueConnected: boolean; // True if all 11 cart_due_* tables exist and respond
   cartDueRpcReady: boolean; // True if upgraded atomic financial RPCs & columns are installed
+  globalAdvanceConnected: boolean; // True if all 3 client_advance_* tables exist and respond
+  globalAdvanceRpcReady: boolean; // True if global_preview_client_advance RPC is installed
   tablesFound: Record<string, boolean>;
   cartDueTablesFound: Record<string, boolean>;
+  globalAdvanceTablesFound: Record<string, boolean>;
   checkedAt: string;
   sanitizedUrl: string;
 }
@@ -89,13 +92,20 @@ export const CART_DUE_TABLES = [
   'cart_due_followup_notes',
   'cart_due_reminders',
   'cart_due_ngo_master',
+  'cart_due_clinic_mappings',
+] as const;
+
+export const GLOBAL_ADVANCE_TABLES = [
+  'client_advance_transactions',
+  'client_advance_allocations',
+  'client_advance_audit_logs',
 ] as const;
 
 /**
- * Executes live tests across Invoice Dues, Tasks, and all 10 Cart Due tables:
+ * Executes live tests across Invoice Dues, Tasks, Cart Due, and Global Advance tables:
  * 1. Authentication & session status
- * 2. Database schema check on core + Cart Due tables
- * 3. Cart Due upgraded columns + atomic RPC availability check
+ * 2. Database schema check on core + Cart Due + Global Advance tables
+ * 3. Atomic RPC availability check
  */
 export async function runComprehensiveConnectionTest(): Promise<DetailedConnectionTest> {
   const result: DetailedConnectionTest = {
@@ -107,6 +117,8 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
     databaseConnected: false,
     cartDueConnected: false,
     cartDueRpcReady: false,
+    globalAdvanceConnected: false,
+    globalAdvanceRpcReady: false,
     tablesFound: {
       invoices: false,
       ngo_master: false,
@@ -126,6 +138,12 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       cart_due_followup_notes: false,
       cart_due_reminders: false,
       cart_due_ngo_master: false,
+      cart_due_clinic_mappings: false,
+    },
+    globalAdvanceTablesFound: {
+      client_advance_transactions: false,
+      client_advance_allocations: false,
+      client_advance_audit_logs: false,
     },
     checkedAt: new Date().toISOString(),
     sanitizedUrl: cleanSupabaseUrl,
@@ -147,7 +165,7 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
     result.authError = err instanceof Error ? err.message : 'Auth request failed';
   }
 
-  // 2. Database Read Test across core tables & all 10 Cart Due tables
+  // 2. Database Read Test across core tables, Cart Due tables & Global Advance tables
   try {
     const coreQueries = await Promise.allSettled([
       supabase.from('invoices').select('id', { head: true, count: 'exact' }),
@@ -181,7 +199,19 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       }
     });
 
+    const globalAdvQueries = await Promise.allSettled(
+      GLOBAL_ADVANCE_TABLES.map(tbl => supabase.from(tbl).select('id', { head: true, count: 'exact' }))
+    );
+
+    globalAdvQueries.forEach((res, idx) => {
+      const tbl = GLOBAL_ADVANCE_TABLES[idx];
+      if (res.status === 'fulfilled' && !res.value.error) {
+        result.globalAdvanceTablesFound[tbl] = true;
+      }
+    });
+
     result.cartDueConnected = CART_DUE_TABLES.every(tbl => result.cartDueTablesFound[tbl]);
+    result.globalAdvanceConnected = GLOBAL_ADVANCE_TABLES.every(tbl => result.globalAdvanceTablesFound[tbl]);
 
     if (result.tablesFound.invoices && result.cartDueConnected) {
       result.readStatus = 'PASS';
@@ -200,7 +230,7 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
     result.readError = err instanceof Error ? err.message : 'Database read query failed';
   }
 
-  // 3. Check Cart Due upgraded columns + atomic RPC readiness
+  // 3. Check Cart Due + Global Advance upgraded columns & atomic RPC readiness
   if (result.cartDueConnected) {
     try {
       const { error: colErr } = await supabase
@@ -222,6 +252,16 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
 
       const rpcMissing = rpcErr?.code === 'PGRST202' || rpcErr?.message?.toLowerCase().includes('could not find the function');
       result.cartDueRpcReady = !colErr && !batchColErr && !rpcMissing;
+
+      if (result.globalAdvanceConnected) {
+        const { error: advRpcErr } = await supabase.rpc('global_preview_client_advance', {
+          p_client_id: 'PROBE-001',
+          p_advance_amount: 100,
+        });
+        const advRpcMissing =
+          advRpcErr?.code === 'PGRST202' || advRpcErr?.message?.toLowerCase().includes('could not find the function');
+        result.globalAdvanceRpcReady = !advRpcMissing;
+      }
 
       result.writeStatus = result.authSessionActive ? 'PASS' : 'FAIL';
       if (!result.authSessionActive) {

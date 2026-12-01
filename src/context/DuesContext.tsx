@@ -72,6 +72,7 @@ interface DuesContextType {
   loadSampleDuesData: () => Promise<void>;
   deleteImportBatch: (batchId: string) => Promise<void>;
   clearAllDuesData: () => Promise<void>;
+  refreshData: () => Promise<void>;
 }
 
 const initialFilters: FilterState = {
@@ -999,6 +1000,7 @@ const DEFAULT_NGOS: NGO[] = [
         loadSampleDuesData,
         deleteImportBatch,
         clearAllDuesData,
+        refreshData: fetchData,
       }}
     >
       {children}

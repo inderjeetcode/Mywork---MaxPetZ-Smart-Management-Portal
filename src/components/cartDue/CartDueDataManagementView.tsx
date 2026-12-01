@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import { useCartDue } from '../../context/CartDueContext';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { 
   parseCartDueFile, 
   checkCartDueDuplicates, 
@@ -23,7 +24,13 @@ import {
 import { CartDueDuplicateResolution, CartDueRecord } from '../../types';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 
-export const CartDueDataManagementView: React.FC = () => {
+interface CartDueDataManagementViewProps {
+  focusSection?: 'all' | 'import' | 'history' | 'manage';
+}
+
+export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps> = ({
+  focusSection = 'all',
+}) => {
   const {
     records,
     importBatches,
@@ -33,6 +40,7 @@ export const CartDueDataManagementView: React.FC = () => {
     deleteSelectedRecords,
     deleteAllCartDueData,
   } = useCartDue();
+  const { previewAdvance, receiveAndAllocateAdvance } = useGlobalAdvance();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -51,6 +59,10 @@ export const CartDueDataManagementView: React.FC = () => {
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState(false);
   const [confirmBatchDeleteId, setConfirmBatchDeleteId] = useState<string | null>(null);
+
+  const showImport = focusSection === 'all' || focusSection === 'import';
+  const showHistory = focusSection === 'all' || focusSection === 'history';
+  const showManage = focusSection === 'all' || focusSection === 'manage';
 
   // File Upload Handler
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -115,8 +127,33 @@ export const CartDueDataManagementView: React.FC = () => {
         return;
       }
 
+      let advNote = '';
+      if (parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0) {
+        let processed = 0;
+        let flagged = 0;
+        let dupBlocked = 0;
+        for (const adv of parseResult.stagedAdvances) {
+          const advRes = await receiveAndAllocateAdvance({
+            clientId: adv.clientId,
+            clientName: adv.clientName,
+            amount: adv.advanceAmount,
+            advanceDate: adv.advanceDate,
+            paymentMode: adv.paymentMode,
+            referenceNo: adv.referenceNo || null,
+            notes: adv.notes || null,
+            sourceModule: 'CART_DUE',
+            idempotencyKey: adv.idempotencyKey,
+            autoAllocate: true,
+          });
+          if (advRes.duplicate) dupBlocked += 1;
+          else if (advRes.reviewRequired) flagged += 1;
+          else if (advRes.success) processed += 1;
+        }
+        advNote = ` Global Advances: ${processed} allocated/credited, ${flagged} flagged for review, ${dupBlocked} duplicate(s) blocked.`;
+      }
+
       setImportSuccessMsg(
-        `Successfully imported ${recordsToInsert.length} new Cart Due records and updated ${recordsToUpdate.length} records.`
+        `Successfully imported ${recordsToInsert.length} new Cart Due records and updated ${recordsToUpdate.length} records.${advNote}`
       );
       setParseResult(null);
       setDuplicateCheckResult(null);
@@ -153,6 +190,15 @@ export const CartDueDataManagementView: React.FC = () => {
     }
   };
 
+  const headingTitle =
+    focusSection === 'import'
+      ? 'Cart Due Data Import (Excel / CSV)'
+      : focusSection === 'history'
+      ? 'Cart Due Import History & Error Audit'
+      : focusSection === 'manage'
+      ? 'Cart Due Data Management & Cleanup'
+      : 'Cart Due Data & Import Management';
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
@@ -160,7 +206,7 @@ export const CartDueDataManagementView: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-            <span>Cart Due Data & Import Management</span>
+            <span>{headingTitle}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Import <strong className="font-mono">cart due auto format.xlsx</strong> files, audit import batches, and manage Cart Due ledger records
@@ -203,7 +249,8 @@ export const CartDueDataManagementView: React.FC = () => {
       )}
 
       {/* Drag & Drop Import Upload Area */}
-      <div className="p-6 sm:p-8 bg-white dark:bg-slate-900 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-800 text-center space-y-3">
+      {showImport && (
+        <div className="p-6 sm:p-8 bg-white dark:bg-slate-900 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-800 text-center space-y-3">
         <input
           type="file"
           ref={fileInputRef}
@@ -236,10 +283,11 @@ export const CartDueDataManagementView: React.FC = () => {
             <span>{parsing ? 'Parsing Excel File...' : 'Select File to Upload'}</span>
           </button>
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Import Preview & Validation Drawer / Table */}
-      {parseResult && duplicateCheckResult && (
+      {showImport && parseResult && duplicateCheckResult && (
         <div className="p-5 bg-white dark:bg-slate-900 rounded-xl border border-blue-200 dark:border-blue-900 shadow-sm space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div>
@@ -298,6 +346,70 @@ export const CartDueDataManagementView: React.FC = () => {
             </div>
           )}
 
+          {/* Combined Global Advance Import Preview */}
+          {parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0 && (
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 overflow-hidden">
+              <div className="px-3.5 py-2.5 border-b border-emerald-200 dark:border-emerald-900 flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                  Global Client Advance Import Preview ({parseResult.stagedAdvances.length} Row{parseResult.stagedAdvances.length === 1 ? '' : 's'})
+                </span>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Checked against combined Invoice Dues + Cart Due oldest-first
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-52">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-white/70 dark:bg-slate-900/60 text-slate-500 font-semibold border-b border-emerald-200 dark:border-emerald-900">
+                    <tr>
+                      <th className="py-1.5 px-2.5">Client ID</th>
+                      <th className="py-1.5 px-2.5">Client Name</th>
+                      <th className="py-1.5 px-2.5 text-right">Inv. Due</th>
+                      <th className="py-1.5 px-2.5 text-right">Cart Due</th>
+                      <th className="py-1.5 px-2.5 text-right">Advance</th>
+                      <th className="py-1.5 px-2.5 text-right">Prop. Inv</th>
+                      <th className="py-1.5 px-2.5 text-right">Prop. Cart</th>
+                      <th className="py-1.5 px-2.5 text-right">Excess Credit</th>
+                      <th className="py-1.5 px-2.5">Check</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 bg-white dark:bg-slate-900">
+                    {parseResult.stagedAdvances.map(adv => {
+                      const prev = previewAdvance({
+                        clientId: adv.clientId,
+                        clientName: adv.clientName,
+                        advanceAmount: adv.advanceAmount,
+                        advanceDate: adv.advanceDate,
+                        referenceNo: adv.referenceNo,
+                        idempotencyKey: adv.idempotencyKey,
+                      });
+                      return (
+                        <tr key={`${adv.rowIndex}-${adv.idempotencyKey}`}>
+                          <td className="py-1.5 px-2.5 font-mono font-bold">{adv.clientId || 'MISSING'}</td>
+                          <td className="py-1.5 px-2.5">{adv.clientName}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.invoiceOutstanding)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.cartDueOutstanding)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold text-emerald-600">{formatCurrency(adv.advanceAmount)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedInvoiceAllocation)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedCartDueAllocation)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-amber-600">{formatCurrency(prev.excessAvailableAdvanceCredit)}</td>
+                          <td className="py-1.5 px-2.5 font-semibold">
+                            {prev.duplicateDetected ? (
+                              <span className="text-rose-600">DUPLICATE</span>
+                            ) : prev.reviewRequired ? (
+                              <span className="text-amber-600">NEEDS REVIEW</span>
+                            ) : (
+                              <span className="text-emerald-600">CLEAR</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* Commit Button */}
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
@@ -322,7 +434,8 @@ export const CartDueDataManagementView: React.FC = () => {
       )}
 
       {/* Import Batches History */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+      {showHistory && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -388,10 +501,11 @@ export const CartDueDataManagementView: React.FC = () => {
             </table>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Persisted Import Errors Audit */}
-      {importErrors.length > 0 && (
+      {showHistory && importErrors.length > 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-amber-200 dark:border-amber-900/70 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-amber-100 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20">
             <h3 className="text-sm font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
@@ -432,7 +546,7 @@ export const CartDueDataManagementView: React.FC = () => {
       )}
 
       {/* Manage & Bulk Delete Imported Cart Due Records */}
-      {records.length > 0 && (
+      {showManage && records.length > 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -516,25 +630,27 @@ export const CartDueDataManagementView: React.FC = () => {
       )}
 
       {/* Danger Zone: Isolated Cart Due Wipe */}
-      <div className="p-5 rounded-xl border border-rose-200 dark:border-rose-950 bg-rose-50/30 dark:bg-rose-950/10 space-y-3">
-        <div className="flex items-center gap-2">
-          <AlertTriangle className="w-5 h-5 text-rose-600" />
-          <h3 className="text-sm font-bold text-rose-700 dark:text-rose-400">
-            Quarantined Cart Due Data Deletion
-          </h3>
+      {showManage && (
+        <div className="p-5 rounded-xl border border-rose-200 dark:border-rose-950 bg-rose-50/30 dark:bg-rose-950/10 space-y-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 text-rose-600" />
+            <h3 className="text-sm font-bold text-rose-700 dark:text-rose-400">
+              Quarantined Cart Due Data Deletion
+            </h3>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            This operation will clear <strong>ONLY</strong> Cart Due records, payment logs, advance credits, and follow-up history.
+            It will <strong>NEVER</strong> affect regular invoices, NGO Master, staff records, or My Tasks.
+          </p>
+          <button
+            onClick={() => setConfirmDeleteAllOpen(true)}
+            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete All Cart Due Data...</span>
+          </button>
         </div>
-        <p className="text-xs text-slate-600 dark:text-slate-400">
-          This operation will clear <strong>ONLY</strong> Cart Due records, payment logs, advance credits, and follow-up history.
-          It will <strong>NEVER</strong> affect regular invoices, NGO Master, staff records, or My Tasks.
-        </p>
-        <button
-          onClick={() => setConfirmDeleteAllOpen(true)}
-          className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Delete All Cart Due Data...</span>
-        </button>
-      </div>
+      )}
 
       {/* Confirmation Modal: Delete Batch */}
       {confirmBatchDeleteId && (

@@ -14,10 +14,17 @@ import {
 import { useCartDue } from '../../context/CartDueContext';
 import { CartDuePaymentMethod } from '../../types';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { GlobalAdvanceManagementView } from '../shared/GlobalAdvanceManagementView';
 
-export const CartDueCollectionsView: React.FC = () => {
+interface CartDueCollectionsViewProps {
+  focusSection?: 'all' | 'collections' | 'advances';
+}
+
+export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
+  focusSection = 'all',
+}) => {
   const {
-    payments,
+    filteredPayments: contextFilteredPayments,
     advanceCredits,
     advanceAllocations,
     records,
@@ -26,6 +33,11 @@ export const CartDueCollectionsView: React.FC = () => {
     addAdvanceCredit,
     allocateAdvanceCredit,
   } = useCartDue();
+
+  // Route dedicated Advance Credits sidebar item to the unified Global Client Advance workbench
+  if (focusSection === 'advances') {
+    return <GlobalAdvanceManagementView embedded />;
+  }
 
   // Modals state
   const [directAdvanceModalOpen, setDirectAdvanceModalOpen] = useState(false);
@@ -54,7 +66,7 @@ export const CartDueCollectionsView: React.FC = () => {
   // Open records that can receive advance credit
   const openDueRecords = records.filter(r => r.remaining_amount > 0);
 
-  const filteredPayments = payments.filter(p => {
+  const displayedPayments = contextFilteredPayments.filter(p => {
     if (paymentCategoryFilter !== 'all') {
       if (paymentCategoryFilter === 'ngo' && p.client_type !== 'NGO') return false;
       if (paymentCategoryFilter === 'normal' && p.client_type !== 'NORMAL') return false;
@@ -62,6 +74,11 @@ export const CartDueCollectionsView: React.FC = () => {
     }
     return true;
   });
+
+  const cashTransactionsCount = contextFilteredPayments.filter(p => p.payment_method !== 'Advance Credit').length;
+
+  const showCollections = focusSection === 'all' || focusSection === 'collections';
+  const showAdvances = focusSection === 'all';
 
   const handleCreateDirectAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,179 +151,198 @@ export const CartDueCollectionsView: React.FC = () => {
         <div>
           <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <span>Cart Due Collections &amp; Advance Credit Ledger</span>
+            <span>
+              {focusSection === 'collections'
+                ? 'Cart Due Collections Audit Ledger'
+                : 'Cart Due Collections & Advance Credit Ledger'}
+            </span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Real-time transaction history for recorded cart payments, excess receipts, and advance credit allocations
+            Real-time transaction history for recorded cart payments and collection receipts
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => {
-              setAdvError(null);
-              advIdemKeyRef.current = crypto.randomUUID();
-              setDirectAdvanceModalOpen(true);
-            }}
-            className="px-3 py-2 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
-          >
-            <Wallet className="w-3.5 h-3.5" />
-            <span>Add Direct Advance</span>
-          </button>
-          {availableAdvanceCredit > 0 && openDueRecords.length > 0 && (
-            <button
-              onClick={() => {
-                setAllocError(null);
-                allocIdemKeyRef.current = crypto.randomUUID();
-                setAllocationModalOpen(true);
-              }}
-              className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
-            >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>Allocate Advance to Due</span>
-            </button>
+          {showAdvances && (
+            <>
+              <button
+                onClick={() => {
+                  setAdvError(null);
+                  advIdemKeyRef.current = crypto.randomUUID();
+                  setDirectAdvanceModalOpen(true);
+                }}
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Add Direct Advance</span>
+              </button>
+              {availableAdvanceCredit > 0 && openDueRecords.length > 0 && (
+                <button
+                  onClick={() => {
+                    setAllocError(null);
+                    allocIdemKeyRef.current = crypto.randomUUID();
+                    setAllocationModalOpen(true);
+                  }}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>Allocate Advance to Due</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Total Collections Received
-            </span>
-            <div className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1">
-              {formatCurrency(totalCollectionReceived)}
+      <div className={`grid grid-cols-1 ${focusSection === 'all' ? 'sm:grid-cols-2' : ''} gap-4`}>
+        {showCollections && (
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Total Cash Collections Received
+              </span>
+              <div className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+                {formatCurrency(totalCollectionReceived)}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Across {cashTransactionsCount} cash/digital payment transaction{cashTransactionsCount === 1 ? '' : 's'}
+              </p>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Across {payments.length} total payment transaction{payments.length === 1 ? '' : 's'}
-            </p>
+            <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <DollarSign className="w-6 h-6" />
+            </div>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-            <DollarSign className="w-6 h-6" />
-          </div>
-        </div>
+        )}
 
-        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Available Advance Credit Pool
-            </span>
-            <div className="text-2xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1">
-              {formatCurrency(availableAdvanceCredit)}
+        {showAdvances && (
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Available Advance Credit Pool
+              </span>
+              <div className="text-2xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1">
+                {formatCurrency(availableAdvanceCredit)}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Held for {advanceCredits.filter(a => a.available_credit > 0).length} client account{advanceCredits.filter(a => a.available_credit > 0).length === 1 ? '' : 's'}
+              </p>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Held for {advanceCredits.filter(a => a.available_credit > 0).length} client account{advanceCredits.filter(a => a.available_credit > 0).length === 1 ? '' : 's'}
-            </p>
+            <div className="w-12 h-12 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+              <Wallet className="w-6 h-6" />
+            </div>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center">
-            <Wallet className="w-6 h-6" />
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Available Advance Accounts Table */}
-      {advanceCredits.length > 0 && (
+      {showAdvances && (
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Wallet className="w-4 h-4 text-purple-600" />
-              <span>Client Advance Credit Accounts</span>
+              <span>Client Advance Credit Accounts ({advanceCredits.length})</span>
             </h3>
             <span className="text-xs text-slate-400">
               Held separately for manual allocation to upcoming dues
             </span>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
-                  <th className="py-2.5 px-3">Client ID</th>
-                  <th className="py-2.5 px-3">Client Name</th>
-                  <th className="py-2.5 px-3 text-right">Total Advance Deposited</th>
-                  <th className="py-2.5 px-3 text-right">Used / Allocated</th>
-                  <th className="py-2.5 px-3 text-right">Available Advance Credit</th>
-                  <th className="py-2.5 px-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {advanceCredits.map(adv => (
-                  <tr key={adv.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
-                      {adv.client_id}
-                    </td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100">
-                      {adv.client_name}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-600 dark:text-slate-400">
-                      {formatCurrency(adv.total_credit)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-500">
-                      {formatCurrency(adv.used_credit)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-600 dark:text-purple-400">
-                      {formatCurrency(adv.available_credit)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      {adv.available_credit > 0 && openDueRecords.some(r => r.client_id === adv.client_id) && (
-                        <button
-                          onClick={() => {
-                            setSelectedCreditId(adv.id);
-                            setAllocationModalOpen(true);
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-semibold rounded bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-colors"
-                        >
-                          Allocate
-                        </button>
-                      )}
-                    </td>
+          {advanceCredits.length === 0 ? (
+            <div className="p-10 text-center text-slate-500 text-xs">
+              No client advance credit balances recorded yet. Excess payments or direct advance deposits will appear here.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
+                    <th className="py-2.5 px-3">Client ID</th>
+                    <th className="py-2.5 px-3">Client Name</th>
+                    <th className="py-2.5 px-3 text-right">Total Advance Deposited</th>
+                    <th className="py-2.5 px-3 text-right">Used / Allocated</th>
+                    <th className="py-2.5 px-3 text-right">Available Advance Credit</th>
+                    <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {advanceCredits.map(adv => (
+                    <tr key={adv.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                        {adv.client_id}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100">
+                        {adv.client_name}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-600 dark:text-slate-400">
+                        {formatCurrency(adv.total_credit)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-slate-500">
+                        {formatCurrency(adv.used_credit)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-purple-600 dark:text-purple-400">
+                        {formatCurrency(adv.available_credit)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        {adv.available_credit > 0 && openDueRecords.some(r => r.client_id === adv.client_id) && (
+                          <button
+                            onClick={() => {
+                              setSelectedCreditId(adv.id);
+                              setAllocationModalOpen(true);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold rounded bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-colors"
+                          >
+                            Allocate
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       {/* Payment Transactions Ledger */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Payment Transactions Audit Log
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Isolated transaction receipts recorded for provider cart dues
-            </p>
+      {showCollections && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Payment Transactions Audit Log ({displayedPayments.length})
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Isolated transaction receipts recorded for provider cart dues (filters synced with top bar)
+              </p>
+            </div>
+
+            {/* Category Filter Pills */}
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
+              {(['all', 'ngo', 'normal', 'unclassified'] as const).map(cat => (
+                <button
+                  key={cat}
+                  onClick={() => setPaymentCategoryFilter(cat)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition-colors ${
+                    paymentCategoryFilter === cat
+                      ? cat === 'ngo'
+                        ? 'bg-amber-500 text-white'
+                        : cat === 'normal'
+                        ? 'bg-blue-600 text-white'
+                        : cat === 'unclassified'
+                        ? 'bg-slate-700 text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {cat === 'all' ? 'All' : cat === 'ngo' ? 'NGO' : cat === 'normal' ? 'Normal' : 'Unclassified'}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* Category Filter Pills */}
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
-            {(['all', 'ngo', 'normal', 'unclassified'] as const).map(cat => (
-              <button
-                key={cat}
-                onClick={() => setPaymentCategoryFilter(cat)}
-                className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition-colors ${
-                  paymentCategoryFilter === cat
-                    ? cat === 'ngo'
-                      ? 'bg-amber-500 text-white'
-                      : cat === 'normal'
-                      ? 'bg-blue-600 text-white'
-                      : cat === 'unclassified'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {cat === 'all' ? 'All' : cat === 'ngo' ? 'NGO' : cat === 'normal' ? 'Normal' : 'Unclassified'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {filteredPayments.length === 0 ? (
+          {displayedPayments.length === 0 ? (
           <div className="p-12 text-center text-slate-500 text-xs">
             No payments recorded matching selected filters. Use &quot;Record Payment&quot; on any Cart Due record or client card.
           </div>
@@ -325,7 +361,7 @@ export const CartDueCollectionsView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredPayments.map(p => (
+                {displayedPayments.map(p => (
                   <tr key={p.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                     <td className="py-2.5 px-3 font-mono text-slate-500 text-[11px]">
                       {formatDate(p.payment_date)}
@@ -367,10 +403,11 @@ export const CartDueCollectionsView: React.FC = () => {
             </table>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Advance Credit Allocations Audit Log */}
-      {advanceAllocations.length > 0 && (
+      {showAdvances && advanceAllocations.length > 0 && (
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>

@@ -21,13 +21,18 @@ import { DataManagementView } from './components/import/DataManagementView';
 import { DatabaseMigrationView } from './components/database/DatabaseMigrationView';
 import { TaskDashboardView } from './components/tasks/TaskDashboardView';
 import { CartDueOverview } from './components/cartDue/CartDueOverview';
-import { CartDueNgoManagementView } from './components/cartDue/CartDueNgoManagementView';
+import { CartDueClinicAnalyticsView } from './components/cartDue/CartDueClinicAnalyticsView';
+import { CartDueStaffPerformanceView } from './components/cartDue/CartDueStaffPerformanceView';
 import { CartDueClientsView } from './components/cartDue/CartDueClientsView';
+import { CartDueRecordsView } from './components/cartDue/CartDueRecordsView';
+import { CartDueSmartInsightsView } from './components/cartDue/CartDueSmartInsightsView';
+import { CartDueNgoManagementView } from './components/cartDue/CartDueNgoManagementView';
 import { CartDueFollowupsView } from './components/cartDue/CartDueFollowupsView';
 import { CartDueCollectionsView } from './components/cartDue/CartDueCollectionsView';
-import { CartDueAnalyticsView } from './components/cartDue/CartDueAnalyticsView';
 import { CartDueDataManagementView } from './components/cartDue/CartDueDataManagementView';
 import { CartDueFilterBar } from './components/cartDue/CartDueFilterBar';
+import { GlobalAdvanceProvider } from './context/GlobalAdvanceContext';
+import { GlobalAdvanceManagementView } from './components/shared/GlobalAdvanceManagementView';
 import { X, AlertTriangle, RefreshCw, Database } from 'lucide-react';
 
 const MainPortal: React.FC = () => {
@@ -96,11 +101,14 @@ const MainPortal: React.FC = () => {
   const showGlobalFilter = 
     activeDuesTab !== 'import' && 
     activeDuesTab !== 'database' && 
-    activeDuesTab !== 'ngo_mgmt';
+    activeDuesTab !== 'ngo_mgmt' &&
+    activeDuesTab !== 'global_advances';
 
-  const showCartDueFilter = 
-    activeCartDueTab !== 'cart_data' &&
-    activeCartDueTab !== 'cart_ngo_mgmt';
+  const showCartDueFilter =
+    activeCartDueTab !== 'cart_ngo_mgmt' &&
+    activeCartDueTab !== 'cart_import' &&
+    activeCartDueTab !== 'cart_import_history' &&
+    activeCartDueTab !== 'cart_data';
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
@@ -112,7 +120,7 @@ const MainPortal: React.FC = () => {
           if (activeDashboard === 'dues') {
             setActiveDuesTab('import');
           } else if (activeDashboard === 'cart_due') {
-            setActiveCartDueTab('cart_data');
+            setActiveCartDueTab('cart_import');
           } else {
             setImportModalOpen(true);
           }
@@ -236,6 +244,11 @@ const MainPortal: React.FC = () => {
                 <ClientManagementView />
               )}
 
+              {/* Dues Tab: Global Client Advances & Cross-Module Allocation */}
+              {activeDuesTab === 'global_advances' && (
+                <GlobalAdvanceManagementView />
+              )}
+
               {/* Dues Tab: Invoices Management */}
               {activeDuesTab === 'invoices' && (
                 <InvoiceManagementTable invoices={filteredInvoices} />
@@ -310,9 +323,34 @@ const MainPortal: React.FC = () => {
               {/* Cart Due Tab: Overview */}
               {activeCartDueTab === 'cart_overview' && (
                 <CartDueOverview
-                  onNavigateToDataManagement={() => setActiveCartDueTab('cart_data')}
+                  onNavigateToDataManagement={() => setActiveCartDueTab('cart_import')}
                   onNavigateToFollowups={() => setActiveCartDueTab('cart_followups')}
                 />
+              )}
+
+              {/* Cart Due Tab: Clinic Analytics */}
+              {activeCartDueTab === 'cart_clinics' && (
+                <CartDueClinicAnalyticsView />
+              )}
+
+              {/* Cart Due Tab: Staff Performance */}
+              {activeCartDueTab === 'cart_staff' && (
+                <CartDueStaffPerformanceView />
+              )}
+
+              {/* Cart Due Tab: Client Management */}
+              {activeCartDueTab === 'cart_clients' && (
+                <CartDueClientsView />
+              )}
+
+              {/* Cart Due Tab: Cart Due Records (Paginated Ledger) */}
+              {activeCartDueTab === 'cart_records' && (
+                <CartDueRecordsView />
+              )}
+
+              {/* Cart Due Tab: Smart Insights */}
+              {activeCartDueTab === 'cart_insights' && (
+                <CartDueSmartInsightsView onNavigateTab={setActiveCartDueTab} />
               )}
 
               {/* Cart Due Tab: Dedicated NGO Management */}
@@ -320,30 +358,34 @@ const MainPortal: React.FC = () => {
                 <CartDueNgoManagementView />
               )}
 
-
-              {/* Cart Due Tab: Client Directory & Ledger Drawer */}
-              {activeCartDueTab === 'cart_clients' && (
-                <CartDueClientsView />
-              )}
-
-              {/* Cart Due Tab: Follow-up CRM (5 Tabs) */}
+              {/* Cart Due Tab: Follow-up CRM */}
               {activeCartDueTab === 'cart_followups' && (
                 <CartDueFollowupsView />
               )}
 
-              {/* Cart Due Tab: Collections & Advance Credit Ledger */}
+              {/* Cart Due Tab: Collections */}
               {activeCartDueTab === 'cart_collections' && (
-                <CartDueCollectionsView />
+                <CartDueCollectionsView focusSection="collections" />
               )}
 
-              {/* Cart Due Tab: 7 Visual Reports & Analytics */}
-              {activeCartDueTab === 'cart_analytics' && (
-                <CartDueAnalyticsView />
+              {/* Cart Due Tab: Advance Credits */}
+              {activeCartDueTab === 'cart_advance_credits' && (
+                <CartDueCollectionsView focusSection="advances" />
               )}
 
-              {/* Cart Due Tab: Data Management & Excel Importer */}
+              {/* Cart Due Tab: Data Import */}
+              {activeCartDueTab === 'cart_import' && (
+                <CartDueDataManagementView focusSection="import" />
+              )}
+
+              {/* Cart Due Tab: Import History */}
+              {activeCartDueTab === 'cart_import_history' && (
+                <CartDueDataManagementView focusSection="history" />
+              )}
+
+              {/* Cart Due Tab: Data Management */}
               {activeCartDueTab === 'cart_data' && (
-                <CartDueDataManagementView />
+                <CartDueDataManagementView focusSection="manage" />
               )}
             </div>
           ) : (
@@ -379,9 +421,11 @@ export default function App() {
       <AuthProvider>
         <DuesProvider>
           <CartDueProvider>
-            <TaskProvider>
-              <MainPortal />
-            </TaskProvider>
+            <GlobalAdvanceProvider>
+              <TaskProvider>
+                <MainPortal />
+              </TaskProvider>
+            </GlobalAdvanceProvider>
           </CartDueProvider>
         </DuesProvider>
       </AuthProvider>

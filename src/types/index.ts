@@ -231,6 +231,23 @@ export interface CartDueNgoAnalyticsSummary {
   status: 'ACTIVE' | 'INACTIVE';
 }
 
+export type CartDueClinicMappingScope = 'CLIENT_ID' | 'PROVIDER' | 'RECORD';
+export type CartDueClinicSource = 'RECORD' | 'CLIENT_MAP' | 'PROVIDER_MAP' | 'UNASSIGNED';
+
+export interface CartDueClinicMapping {
+  id: string;
+  mapping_scope: CartDueClinicMappingScope;
+  client_id?: string | null;
+  provider_name?: string | null;
+  record_id?: string | null;
+  clinic_name: string;
+  notes?: string | null;
+  is_active: boolean;
+  verified_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
 export interface CartDueRecord {
   id: string;
   sr_no?: number | string | null;
@@ -239,6 +256,9 @@ export interface CartDueRecord {
   client_type?: CartDueClientCategory;
   ngo_name?: string | null;
   provider_name: string;
+  clinic_name?: string | null; // Verified clinic if present in Excel or edited
+  resolved_clinic_name?: string; // Resolved via record -> client map -> provider map -> 'Unassigned Clinic'
+  clinic_source?: CartDueClinicSource;
   record_date: string; // YYYY-MM-DD
   original_amount: number; // Mapped from Extension
   paid_amount: number;
@@ -263,6 +283,7 @@ export interface CartDuePayment {
   notes?: string;
   is_advance_excess?: boolean;
   idempotency_key?: string;
+  recorded_by?: string | null; // Staff/operator user ID who logged payment, separate from medical provider_name
   created_at: string;
 }
 
@@ -363,6 +384,7 @@ export interface CartDueFilterState {
   startDate?: string;
   endDate?: string;
   providers: string[];
+  clinics: string[];
   statuses: CartDueRecordStatus[];
   minAmount?: number;
   maxAmount?: number;
@@ -377,12 +399,16 @@ export interface CartDueDuplicateResolution {
 }
 
 export interface CartDueClientSummary {
+  client_key: string; // normalized client_id OR 'UNCLASSIFIED_REC:<record_id>' when client_id missing
   client_id: string;
   client_name: string;
   client_type: CartDueClientCategory;
   ngo_name?: string | null;
+  clinic_name: string;
+  clinic_source: CartDueClinicSource;
   total_original_due: number;
   total_paid: number;
+  total_collections_received: number;
   remaining_due: number;
   available_advance_credit: number;
   record_count: number;
@@ -390,7 +416,9 @@ export interface CartDueClientSummary {
   providers: string[];
   last_record_date: string;
   last_followup_date?: string;
+  next_followup_date?: string;
   followup_status?: 'Overdue' | 'Today' | 'Upcoming' | 'None';
+  client_status: 'Cleared' | 'Overdue Follow-up' | 'Partial Payment' | 'Active Due';
 }
 
 export interface CartDueProviderSummary {
@@ -399,10 +427,180 @@ export interface CartDueProviderSummary {
   total_original_amount: number;
   total_paid: number;
   total_outstanding: number;
+  total_collections_received: number;
+  avg_outstanding_per_client: number;
   ngo_outstanding: number;
   normal_outstanding: number;
+  unclassified_outstanding: number;
   unique_clients: number;
   collection_rate: number; // percentage
+  followups_completed: number;
+  followups_pending: number;
+  followups_overdue: number;
+  associated_clinics: string[];
 }
 
+export interface CartDueClinicAnalyticsSummary {
+  clinic_name: string;
+  is_unassigned: boolean;
+  total_records: number;
+  open_records_count: number;
+  total_original_amount: number;
+  total_paid: number;
+  total_outstanding: number;
+  total_collections_received: number;
+  total_clients: number;
+  avg_outstanding: number;
+  percentage_contribution: number;
+  ngo_outstanding: number;
+  normal_outstanding: number;
+  unclassified_outstanding: number;
+  unique_providers: number;
+}
 
+// ==========================================
+// GLOBAL CLIENT ADVANCE LEDGER TYPES
+// ==========================================
+
+export type GlobalAdvanceTargetModule = 'INVOICE_DUES' | 'CART_DUE';
+
+export type GlobalAdvanceSourceModule =
+  | 'INVOICE_DUES'
+  | 'CART_DUE'
+  | 'MANUAL'
+  | 'LEGACY_MIGRATION'
+  | 'PAYMENT_EXCESS';
+
+export type GlobalAdvanceReviewStatus = 'CLEAR' | 'NEEDS_REVIEW' | 'APPROVED' | 'REJECTED';
+
+export type GlobalAdvanceAuditEventType =
+  | 'ADVANCE_RECEIVED'
+  | 'ALLOCATED'
+  | 'FLAGGED_FOR_REVIEW'
+  | 'REVIEW_RESOLVED'
+  | 'DUPLICATE_BLOCKED'
+  | 'LEGACY_MIGRATED'
+  | 'ALLOCATION_REVERSED';
+
+export interface ClientAdvanceTransaction {
+  id: string;
+  client_id: string;
+  client_name: string;
+  amount_received: number;
+  allocated_amount: number;
+  available_amount: number;
+  advance_date: string; // YYYY-MM-DD
+  payment_mode: string;
+  reference_no?: string | null;
+  notes?: string | null;
+  source_module: GlobalAdvanceSourceModule;
+  source_import_batch_id?: string | null;
+  source_record_id?: string | null;
+  idempotency_key?: string | null;
+  dedupe_fingerprint?: string | null;
+  review_status: GlobalAdvanceReviewStatus;
+  review_reason?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClientAdvanceAllocation {
+  id: string;
+  advance_transaction_id: string;
+  client_id: string;
+  target_module: GlobalAdvanceTargetModule;
+  target_record_id: string;
+  target_record_ref?: string | null;
+  target_record_date?: string | null;
+  allocated_amount: number;
+  allocation_date: string; // YYYY-MM-DD
+  notes?: string | null;
+  idempotency_key?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface ClientAdvanceAuditLog {
+  id: string;
+  advance_transaction_id?: string | null;
+  client_id?: string | null;
+  event_type: GlobalAdvanceAuditEventType;
+  details: Record<string, unknown>;
+  actor_id?: string | null;
+  created_at: string;
+}
+
+export interface GlobalAdvanceCandidateRecord {
+  module: GlobalAdvanceTargetModule;
+  id: string;
+  recordDate: string; // YYYY-MM-DD
+  refNo: string;
+  clientId: string;
+  clientName: string;
+  clinicOrProvider: string;
+  currentOutstanding: number;
+}
+
+export interface GlobalAdvanceProposedLine {
+  module: GlobalAdvanceTargetModule;
+  recordId: string;
+  refNo: string;
+  recordDate: string;
+  clinicOrProvider: string;
+  beforeOutstanding: number;
+  proposedAllocation: number;
+  afterOutstanding: number;
+}
+
+export interface GlobalAdvanceAllocationPreview {
+  clientId: string;
+  normalizedClientId: string;
+  clientName: string;
+  invoiceOutstanding: number;
+  cartDueOutstanding: number;
+  combinedOutstanding: number;
+  advanceAmount: number;
+  proposedInvoiceAllocation: number;
+  proposedCartDueAllocation: number;
+  totalProposedAllocation: number;
+  remainingInvoiceOutstanding: number;
+  remainingCartDueOutstanding: number;
+  remainingCombinedOutstanding: number;
+  excessAvailableAdvanceCredit: number;
+  proposedLines: GlobalAdvanceProposedLine[];
+  reviewRequired: boolean;
+  reviewReason?: 'MISSING_OR_INVALID_CLIENT_ID' | 'AMBIGUOUS_CLIENT_ID' | null;
+  conflictingNames?: string[];
+  duplicateDetected?: boolean;
+  duplicateReason?: string | null;
+}
+
+export interface GlobalAdvanceClientSummary {
+  normalizedClientId: string;
+  clientIdDisplay: string;
+  clientName: string;
+  invoiceOutstanding: number;
+  cartDueOutstanding: number;
+  combinedOutstanding: number;
+  totalAdvanceReceived: number;
+  allocatedToInvoices: number;
+  allocatedToCartDue: number;
+  availableAdvanceCredit: number;
+  needsReviewCount: number;
+}
+
+export interface StagedImportAdvanceRow {
+  rowIndex: number;
+  sourceModule: 'INVOICE_DUES' | 'CART_DUE';
+  clientId: string;
+  clientName: string;
+  advanceAmount: number;
+  advanceDate: string;
+  paymentMode: string;
+  referenceNo: string;
+  notes: string;
+  idempotencyKey: string;
+}

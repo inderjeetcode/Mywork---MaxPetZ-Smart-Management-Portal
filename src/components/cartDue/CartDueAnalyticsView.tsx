@@ -381,7 +381,7 @@ export const CartDueAnalyticsView: React.FC = () => {
                     : 100;
 
                 return (
-                  <tr key={c.client_id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                  <tr key={c.client_key} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                     <td className="py-2.5 px-3 font-mono font-medium text-slate-700 dark:text-slate-300">
                       {c.client_id}
                     </td>

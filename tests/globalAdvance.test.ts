@@ -1,0 +1,549 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+import {
+  Invoice,
+  CartDueRecord,
+  ClientAdvanceTransaction,
+} from '../src/types';
+import {
+  computeGlobalAdvancePreview,
+  buildGlobalAdvanceClientSummaries,
+  simulateAtomicReceiveAndAllocate,
+  simulateAllocateExistingAdvance,
+  detectDuplicateAdvanceTransaction,
+  SimulatedLedgerState,
+} from '../src/services/globalAdvanceEngine';
+import {
+  parseSpreadsheetData,
+  validateImportRows,
+  ColumnMapping,
+} from '../src/services/importService';
+import { normalizeCartDueRow } from '../src/services/cartDueImportService';
+
+function makeInvoice(overrides: Partial<Invoice> & { id: string; date: string; balance: number }): Invoice {
+  const amount = overrides.amount ?? overrides.balance;
+  return {
+    id: overrides.id,
+    date: overrides.date,
+    invoice_no: overrides.invoice_no ?? `INV-${overrides.id}`,
+    client_id: overrides.client_id !== undefined ? overrides.client_id : '001082',
+    client_name: overrides.client_name ?? 'Aarav Mehta',
+    client_type: overrides.client_type ?? 'NON_NGO',
+    ngo_name: overrides.ngo_name ?? null,
+    invoice_type: overrides.invoice_type ?? 'Standard',
+    amount,
+    balance: overrides.balance,
+    return_amount: overrides.return_amount ?? 0,
+    sold_amount: overrides.sold_amount ?? amount,
+    status: overrides.status ?? (overrides.balance > 0 ? 'Unpaid' : 'Paid'),
+    mode_of_payment: overrides.mode_of_payment ?? 'Pending',
+    user_name: overrides.user_name ?? 'Dr. Priya',
+    clinic_name: overrides.clinic_name ?? 'South Delhi Clinic',
+  };
+}
+
+function makeCartRecord(
+  overrides: Partial<CartDueRecord> & { id: string; record_date: string; remaining_amount: number }
+): CartDueRecord {
+  const original = overrides.original_amount ?? overrides.remaining_amount;
+  const paid = overrides.paid_amount ?? Math.max(0, original - overrides.remaining_amount);
+  return {
+    id: overrides.id,
+    sr_no: overrides.sr_no ?? 1,
+    client_id: overrides.client_id !== undefined ? overrides.client_id : '001082',
+    client_name: overrides.client_name ?? 'Aarav Mehta',
+    client_type: overrides.client_type ?? 'NORMAL',
+    ngo_name: overrides.ngo_name ?? null,
+    provider_name: overrides.provider_name ?? 'Dr. Rohan Sharma',
+    clinic_name: overrides.clinic_name ?? 'South Delhi Clinic',
+    record_date: overrides.record_date,
+    original_amount: original,
+    paid_amount: paid,
+    remaining_amount: overrides.remaining_amount,
+    status: overrides.status ?? (overrides.remaining_amount > 0 ? 'Unpaid' : 'Paid'),
+  };
+}
+
+function makeEmptyState(invoices: Invoice[] = [], cartRecords: CartDueRecord[] = []): SimulatedLedgerState {
+  return {
+    invoices,
+    cartRecords,
+    transactions: [],
+    allocations: [],
+    auditLogs: [],
+    clientLocks: new Set<string>(),
+  };
+}
+
+// Scenario 1 & 2: Exact user example — Invoice ₹8,000 (older) + Cart ₹7,000 + Advance ₹10,000
+test('Scenario 1 & 2: Combined Invoice (₹8,000) + Cart Due (₹7,000) with ₹10,000 Advance', () => {
+  const state = makeEmptyState(
+    [makeInvoice({ id: 'inv-1', date: '2026-10-01', balance: 8000, client_id: '001082' })],
+    [makeCartRecord({ id: 'cart-1', record_date: '2026-10-05', remaining_amount: 7000, client_id: '001082' })]
+  );
+
+  const preview = computeGlobalAdvancePreview({
+    clientId: '001082',
+    clientName: 'Aarav Mehta',
+    advanceAmount: 10000,
+    invoices: state.invoices,
+    cartRecords: state.cartRecords,
+  });
+
+  assert.equal(preview.invoiceOutstanding, 8000);
+  assert.equal(preview.cartDueOutstanding, 7000);
+  assert.equal(preview.combinedOutstanding, 15000);
+  assert.equal(preview.proposedInvoiceAllocation, 8000);
+  assert.equal(preview.proposedCartDueAllocation, 2000);
+  assert.equal(preview.remainingInvoiceOutstanding, 0);
+  assert.equal(preview.remainingCartDueOutstanding, 5000);
+  assert.equal(preview.excessAvailableAdvanceCredit, 0);
+
+  const res = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '001082',
+    clientName: 'Aarav Mehta',
+    amount: 10000,
+    advanceDate: '2026-10-10',
+    referenceNo: 'UPI-10000',
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(state.invoices[0].balance, 0);
+  assert.equal(state.invoices[0].status, 'Paid');
+  assert.equal(state.cartRecords[0].remaining_amount, 5000);
+  assert.equal(state.cartRecords[0].paid_amount, 2000);
+  assert.equal(state.cartRecords[0].status, 'Partial');
+  assert.equal(res.transaction?.allocated_amount, 10000);
+  assert.equal(res.transaction?.available_amount, 0);
+
+  const summaries = buildGlobalAdvanceClientSummaries(state);
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].totalAdvanceReceived, 10000);
+  assert.equal(summaries[0].allocatedToInvoices, 8000);
+  assert.equal(summaries[0].allocatedToCartDue, 2000);
+  assert.equal(summaries[0].combinedOutstanding, 5000);
+});
+
+// Scenario 3: Excess held as Available Advance Credit & allocated to subsequent due without double-counting
+test('Scenario 3: Excess advance held in pool and later allocated to subsequent new due', () => {
+  const state = makeEmptyState(
+    [makeInvoice({ id: 'inv-1', date: '2026-10-01', balance: 3000, client_id: '002200', client_name: 'Sneha Nair' })],
+    [makeCartRecord({ id: 'cart-1', record_date: '2026-10-02', remaining_amount: 2000, client_id: '002200', client_name: 'Sneha Nair' })]
+  );
+
+  const firstRes = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '002200',
+    clientName: 'Sneha Nair',
+    amount: 8000,
+    advanceDate: '2026-10-03',
+    referenceNo: 'NEFT-8000',
+  });
+
+  assert.equal(firstRes.success, true);
+  assert.equal(state.invoices[0].balance, 0);
+  assert.equal(state.cartRecords[0].remaining_amount, 0);
+  assert.equal(firstRes.transaction?.available_amount, 3000);
+
+  // Add a newly created Cart Due record later for ₹4,500
+  state.cartRecords.push(
+    makeCartRecord({ id: 'cart-2', record_date: '2026-10-12', remaining_amount: 4500, client_id: '002200', client_name: 'Sneha Nair' })
+  );
+
+  const allocRes = simulateAllocateExistingAdvance(state, {
+    transactionId: firstRes.transaction!.id,
+  });
+
+  assert.equal(allocRes.success, true);
+  assert.equal(state.cartRecords[1].remaining_amount, 1500);
+  assert.equal(firstRes.transaction?.available_amount, 0);
+  assert.equal(firstRes.transaction?.allocated_amount, 8000);
+
+  // Total advance received must remain ₹8,000 (never double counted)
+  const summaries = buildGlobalAdvanceClientSummaries(state);
+  assert.equal(summaries[0].totalAdvanceReceived, 8000);
+  assert.equal(summaries[0].allocatedToInvoices, 3000);
+  assert.equal(summaries[0].allocatedToCartDue, 5000);
+  assert.equal(summaries[0].availableAdvanceCredit, 0);
+});
+
+// Scenario 4 & 5: Single-module only clients
+test('Scenario 4 & 5: Clients with ONLY Invoice Dues or ONLY Cart Due allocate cleanly', () => {
+  const state = makeEmptyState(
+    [makeInvoice({ id: 'inv-only', date: '2026-10-01', balance: 4200, client_id: 'CL-INV', client_name: 'Inv Client' })],
+    [makeCartRecord({ id: 'cart-only', record_date: '2026-10-01', remaining_amount: 3100, client_id: 'CL-CART', client_name: 'Cart Client' })]
+  );
+
+  const invRes = simulateAtomicReceiveAndAllocate(state, {
+    clientId: 'CL-INV',
+    clientName: 'Inv Client',
+    amount: 4200,
+    advanceDate: '2026-10-05',
+  });
+  assert.equal(invRes.success, true);
+  assert.equal(invRes.allocations.every(a => a.target_module === 'INVOICE_DUES'), true);
+  assert.equal(state.invoices[0].balance, 0);
+
+  const cartRes = simulateAtomicReceiveAndAllocate(state, {
+    clientId: 'CL-CART',
+    clientName: 'Cart Client',
+    amount: 2000,
+    advanceDate: '2026-10-05',
+  });
+  assert.equal(cartRes.success, true);
+  assert.equal(cartRes.allocations.every(a => a.target_module === 'CART_DUE'), true);
+  assert.equal(state.cartRecords[0].remaining_amount, 1100);
+});
+
+// Scenario 6: Interleaved oldest-first ordering across both modules with ID tie-breaker
+test('Scenario 6: Strict oldest-first allocation (record_date ASC, id ASC) interleaved across both modules', () => {
+  const state = makeEmptyState(
+    [
+      makeInvoice({ id: 'a-inv-early', date: '2026-10-01', balance: 2000, client_id: '0099' }),
+      makeInvoice({ id: 'b-inv-same', date: '2026-10-05', balance: 2000, client_id: '0099' }),
+      makeInvoice({ id: 'inv-late', date: '2026-10-15', balance: 5000, client_id: '0099' }),
+    ],
+    [
+      makeCartRecord({ id: 'a-cart-same', record_date: '2026-10-05', remaining_amount: 2500, client_id: '0099' }),
+      makeCartRecord({ id: 'cart-mid', record_date: '2026-10-03', remaining_amount: 1500, client_id: '0099' }),
+    ]
+  );
+
+  // Order should be:
+  // 1. 2026-10-01: a-inv-early (2000)
+  // 2. 2026-10-03: cart-mid (1500)
+  // 3. 2026-10-05: a-cart-same (2500) [id 'a-cart-same' < 'b-inv-same']
+  // 4. 2026-10-05: b-inv-same (2000) -> only 1000 left from ₹7,000 advance!
+  const res = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '0099',
+    clientName: 'Aarav Mehta',
+    amount: 7000,
+    advanceDate: '2026-10-20',
+  });
+
+  assert.equal(res.success, true);
+  assert.deepEqual(
+    res.allocations.map(a => ({ id: a.target_record_id, amt: a.allocated_amount })),
+    [
+      { id: 'a-inv-early', amt: 2000 },
+      { id: 'cart-mid', amt: 1500 },
+      { id: 'a-cart-same', amt: 2500 },
+      { id: 'b-inv-same', amt: 1000 },
+    ]
+  );
+  assert.equal(state.invoices[1].balance, 1000);
+  assert.equal(state.invoices[2].balance, 5000);
+});
+
+// Scenario 7: Leading zeros preserved; whitespace trimmed; never matched by name alone
+test('Scenario 7: Leading-zero Client ID isolation ("001082" != "1082") & pet-tag owner compatibility', () => {
+  const state = makeEmptyState(
+    [
+      makeInvoice({ id: 'inv-lz', date: '2026-10-01', balance: 5000, client_id: '001082', client_name: 'Aarav Mehta (Pet: Leo)' }),
+      makeInvoice({ id: 'inv-no-lz', date: '2026-10-01', balance: 9000, client_id: '1082', client_name: 'Aarav Mehta' }),
+    ],
+    [
+      makeCartRecord({ id: 'cart-lz', record_date: '2026-10-02', remaining_amount: 3000, client_id: ' 001082 ', client_name: 'Aarav Mehta (Pet: Max)' }),
+    ]
+  );
+
+  const preview = computeGlobalAdvancePreview({
+    clientId: '  001082 ',
+    clientName: 'Aarav Mehta',
+    advanceAmount: 6000,
+    invoices: state.invoices,
+    cartRecords: state.cartRecords,
+  });
+
+  assert.equal(preview.reviewRequired, false);
+  assert.equal(preview.invoiceOutstanding, 5000); // Must NOT include inv-no-lz ("1082")!
+  assert.equal(preview.cartDueOutstanding, 3000);
+  assert.equal(preview.proposedInvoiceAllocation, 5000);
+  assert.equal(preview.proposedCartDueAllocation, 1000);
+});
+
+// Scenario 8: Missing / invalid Client ID -> Needs Review, zero allocation
+test('Scenario 8: Missing or invalid Client ID is flagged NEEDS_REVIEW and never auto-allocated', () => {
+  for (const invalidId of ['', '   ', 'N/A', '0', '-', 'UNKNOWN']) {
+    const state = makeEmptyState(
+      [makeInvoice({ id: 'inv-1', date: '2026-10-01', balance: 5000, client_id: '001082', client_name: 'Aarav Mehta' })],
+      []
+    );
+
+    const res = simulateAtomicReceiveAndAllocate(state, {
+      clientId: invalidId,
+      clientName: 'Aarav Mehta',
+      amount: 5000,
+    });
+
+    assert.equal(res.success, true);
+    assert.equal(res.reviewRequired, true);
+    assert.equal(res.reviewReason, 'MISSING_OR_INVALID_CLIENT_ID');
+    assert.equal(res.allocations.length, 0);
+    assert.equal(state.invoices[0].balance, 5000);
+    assert.equal(res.transaction?.review_status, 'NEEDS_REVIEW');
+  }
+});
+
+// Scenario 9: Ambiguous Client ID across modules -> Needs Review, zero allocation
+test('Scenario 9: Ambiguous Client ID belonging to two distinct client names is flagged AMBIGUOUS_CLIENT_ID', () => {
+  const state = makeEmptyState(
+    [makeInvoice({ id: 'inv-1', date: '2026-10-01', balance: 4000, client_id: 'CL-555', client_name: 'Aarav Mehta' })],
+    [makeCartRecord({ id: 'cart-1', record_date: '2026-10-02', remaining_amount: 3000, client_id: 'CL-555', client_name: 'Vikram Rao' })]
+  );
+
+  const preview = computeGlobalAdvancePreview({
+    clientId: 'CL-555',
+    clientName: 'Aarav Mehta',
+    advanceAmount: 5000,
+    invoices: state.invoices,
+    cartRecords: state.cartRecords,
+  });
+
+  assert.equal(preview.reviewRequired, true);
+  assert.equal(preview.reviewReason, 'AMBIGUOUS_CLIENT_ID');
+  assert.deepEqual(preview.conflictingNames, ['Aarav Mehta', 'Vikram Rao']);
+  assert.equal(preview.totalProposedAllocation, 0);
+
+  const res = simulateAtomicReceiveAndAllocate(state, {
+    clientId: 'CL-555',
+    clientName: 'Aarav Mehta',
+    amount: 5000,
+  });
+  assert.equal(res.reviewRequired, true);
+  assert.equal(res.allocations.length, 0);
+  assert.equal(state.invoices[0].balance, 4000);
+  assert.equal(state.cartRecords[0].remaining_amount, 3000);
+});
+
+// Scenario 10: Atomic rollback on failure & concurrent client lock protection
+test('Scenario 10: Atomic rollback restores exact balances and concurrent lock rejects simultaneous mutation', () => {
+  const state = makeEmptyState(
+    [makeInvoice({ id: 'inv-1', date: '2026-10-01', balance: 6000, client_id: '0044' })],
+    [makeCartRecord({ id: 'cart-1', record_date: '2026-10-02', remaining_amount: 4000, client_id: '0044' })]
+  );
+
+  // Trigger simulated DB error mid-allocation
+  const failed = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '0044',
+    clientName: 'Aarav Mehta',
+    amount: 7500,
+    failMidAllocation: true,
+  });
+
+  assert.equal(failed.success, false);
+  assert.equal(state.invoices[0].balance, 6000);
+  assert.equal(state.cartRecords[0].remaining_amount, 4000);
+  assert.equal(state.transactions.length, 0);
+  assert.equal(state.allocations.length, 0);
+
+  // Simulate active advisory lock for client 0044
+  state.clientLocks.add('0044');
+  const locked = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '0044',
+    clientName: 'Aarav Mehta',
+    amount: 2000,
+  });
+  assert.equal(locked.success, false);
+  assert.match(locked.error || '', /Concurrent transaction/);
+  state.clientLocks.delete('0044');
+
+  // Verify mid-allocation rollback also protects simulateAllocateExistingAdvance
+  const funded = simulateAtomicReceiveAndAllocate(state, {
+    clientId: '0044',
+    clientName: 'Aarav Mehta',
+    amount: 12000,
+  });
+  assert.equal(funded.success, true);
+  assert.equal(funded.transaction?.available_amount, 2000);
+
+  state.cartRecords.push(
+    makeCartRecord({ id: 'cart-new', record_date: '2026-10-20', remaining_amount: 2000, client_id: '0044' })
+  );
+  const rolledBackAlloc = simulateAllocateExistingAdvance(state, {
+    transactionId: funded.transaction!.id,
+    failMidAllocation: true,
+  });
+  assert.equal(rolledBackAlloc.success, false);
+  assert.equal(state.cartRecords[1].remaining_amount, 2000);
+  assert.equal(state.transactions[0].available_amount, 2000);
+});
+
+// Scenario 11: Repeat Excel import / duplicate reference blocking vs legitimate distinct same-amount advances
+test('Scenario 11: Blocks repeat idempotency/reference without false-blocking distinct advances of same amount', () => {
+  const existingTx: ClientAdvanceTransaction = {
+    id: 'tx-1',
+    client_id: '0077',
+    client_name: 'Kiran Rao',
+    amount_received: 5000,
+    allocated_amount: 5000,
+    available_amount: 0,
+    advance_date: '2026-10-15',
+    payment_mode: 'UPI',
+    reference_no: 'UTR-9988',
+    source_module: 'INVOICE_DUES',
+    idempotency_key: 'imp:INV:INV-101:0077:UTR-9988:2026-10-15:5000.00',
+    review_status: 'CLEAR',
+    created_at: '2026-10-15T10:00:00Z',
+    updated_at: '2026-10-15T10:00:00Z',
+  };
+
+  // Same reference/date/amount -> blocked
+  const dupRef = detectDuplicateAdvanceTransaction({
+    clientId: '0077',
+    amount: 5000,
+    advanceDate: '2026-10-15',
+    referenceNo: 'utr-9988',
+    existingTransactions: [existingTx],
+  });
+  assert.equal(dupRef.duplicate, true);
+
+  // Same idempotency key -> blocked
+  const dupIdem = detectDuplicateAdvanceTransaction({
+    clientId: '0077',
+    amount: 5000,
+    advanceDate: '2026-10-15',
+    idempotencyKey: 'imp:INV:INV-101:0077:UTR-9988:2026-10-15:5000.00',
+    existingTransactions: [existingTx],
+  });
+  assert.equal(dupIdem.duplicate, true);
+
+  // Same client, same amount ₹5,000, same day, DIFFERENT reference -> ALLOWED!
+  const distinctRef = detectDuplicateAdvanceTransaction({
+    clientId: '0077',
+    amount: 5000,
+    advanceDate: '2026-10-15',
+    referenceNo: 'UTR-9999',
+    existingTransactions: [existingTx],
+  });
+  assert.equal(distinctRef.duplicate, false);
+
+  // Same client, same amount ₹5,000, same day, NO reference (cash) -> ALLOWED!
+  const distinctCash = detectDuplicateAdvanceTransaction({
+    clientId: '0077',
+    amount: 5000,
+    advanceDate: '2026-10-15',
+    referenceNo: '',
+    existingTransactions: [existingTx],
+  });
+  assert.equal(distinctCash.duplicate, false);
+});
+
+// Scenario 12: Real Excel (.xlsx) parsing on both Invoice Dues and Cart Due (with & without optional advance columns)
+test('Scenario 12: Invoice Dues & Cart Due Excel parsing supports 4 optional advance columns and omits when absent', () => {
+  // A) Invoice Dues workbook with optional advance columns + leading zeros
+  const invRows = [
+    {
+      Date: '2026-10-10',
+      'Inv No': 'INV-9001',
+      'Client ID': '001082',
+      'Client Name': 'Friendicoes SECA',
+      User: 'Dr. Priya',
+      'Invoice Amount': 8000,
+      'Balance (As of now)': 8000,
+      'Mode Of Payment': 'UPI',
+      Clinic: 'South Delhi',
+      'Advance Amount': 10000,
+      'Advance Date': '2026-10-11',
+      'Advance Reference': 'UTR-7711',
+      'Advance Notes': 'Combined advance deposit',
+    },
+    {
+      Date: '2026-10-12',
+      'Inv No': 'INV-9002',
+      'Client ID': '001083',
+      'Client Name': 'Meera Krishnan',
+      User: 'Dr. Priya',
+      'Invoice Amount': 3500,
+      'Balance (As of now)': 3500,
+      'Mode Of Payment': 'Cash',
+      Clinic: 'Gurugram',
+      'Advance Amount': '',
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
+    },
+  ];
+  const wbInv = XLSX.utils.book_new();
+  const wsInv = XLSX.utils.json_to_sheet(invRows);
+  XLSX.utils.book_append_sheet(wbInv, wsInv, 'Invoices');
+  const invBuffer = XLSX.write(wbInv, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsedInv = parseSpreadsheetData(invBuffer);
+  assert.equal(parsedInv.detectedMapping.advance_amount, 'Advance Amount');
+  assert.equal(parsedInv.detectedMapping.advance_date, 'Advance Date');
+  assert.equal(parsedInv.detectedMapping.advance_reference, 'Advance Reference');
+  assert.equal(parsedInv.detectedMapping.advance_notes, 'Advance Notes');
+
+  const mapping: ColumnMapping = {
+    date: parsedInv.detectedMapping.date || 'Date',
+    invoice_no: parsedInv.detectedMapping.invoice_no || 'Inv No',
+    client_id: parsedInv.detectedMapping.client_id || 'Client ID',
+    client_name: parsedInv.detectedMapping.client_name || 'Client Name',
+    user_name: parsedInv.detectedMapping.user_name || 'User',
+    invoice_type: parsedInv.detectedMapping.invoice_type || '',
+    amount: parsedInv.detectedMapping.amount || 'Invoice Amount',
+    balance: parsedInv.detectedMapping.balance || 'Balance (As of now)',
+    return_amount: parsedInv.detectedMapping.return_amount || '',
+    sold_amount: parsedInv.detectedMapping.sold_amount || '',
+    mode_of_payment: parsedInv.detectedMapping.mode_of_payment || 'Mode Of Payment',
+    clinic_name: parsedInv.detectedMapping.clinic_name || 'Clinic',
+    inv_year: '',
+    inv_month: '',
+    email: '',
+    mobile: '',
+    home: '',
+    status: '',
+    advance_amount: parsedInv.detectedMapping.advance_amount || '',
+    advance_date: parsedInv.detectedMapping.advance_date || '',
+    advance_reference: parsedInv.detectedMapping.advance_reference || '',
+    advance_notes: parsedInv.detectedMapping.advance_notes || '',
+  };
+
+  const validated = validateImportRows(parsedInv.rawRows, mapping, [], 'batch-1');
+  assert.equal(validated.length, 2);
+  assert.equal(validated[0].isValid, true);
+  assert.equal(validated[0].data.client_id, '001082');
+  assert.equal(validated[0].stagedAdvance?.advanceAmount, 10000);
+  assert.equal(validated[0].stagedAdvance?.advanceDate, '2026-10-11');
+  assert.equal(validated[0].stagedAdvance?.referenceNo, 'UTR-7711');
+  assert.equal(validated[1].stagedAdvance, null);
+
+  // B) Cart Due row with advance-only deposit (Extension 0, Advance Amount 4500)
+  const cartAdvOnly = normalizeCartDueRow(
+    {
+      'Sr.No': 5,
+      Client: 'Aarav Mehta',
+      Provider: 'Dr. Rohan Sharma',
+      Date: '2026-10-14',
+      Extension: 0,
+      'Client id': '001082',
+      'Advance Amount': 4500,
+      'Advance Date': '2026-10-15',
+      'Advance Reference': 'CART-ADV-5',
+      'Advance Notes': 'Prepaid surgery deposit',
+    },
+    0
+  );
+  assert.equal(cartAdvOnly.error, undefined);
+  assert.equal(cartAdvOnly.record?.client_id, '001082');
+  assert.equal(cartAdvOnly.record?.original_amount, 0);
+  assert.equal(cartAdvOnly.stagedAdvance?.advanceAmount, 4500);
+  assert.equal(cartAdvOnly.stagedAdvance?.referenceNo, 'CART-ADV-5');
+
+  // C) Cart Due row without any optional advance columns (backward compatibility)
+  const cartLegacy = normalizeCartDueRow(
+    {
+      'Sr.No': 6,
+      Client: 'Devika Singh',
+      Provider: 'Dr. Nair',
+      Date: '2026-10-16',
+      Extension: 6200,
+      'Client id': '009911',
+    },
+    1
+  );
+  assert.equal(cartLegacy.error, undefined);
+  assert.equal(cartLegacy.record?.original_amount, 6200);
+  assert.equal(cartLegacy.stagedAdvance, null);
+});

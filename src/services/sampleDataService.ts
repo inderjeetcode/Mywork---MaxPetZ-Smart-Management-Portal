@@ -243,6 +243,10 @@ export function downloadSampleExcelTemplate(): void {
     'Balance (As of now)': row.balance,
     'Mode of payment': row.mode_of_payment,
     'Clinic': row.clinic_name,
+    'Advance Amount': 0,
+    'Advance Date': '',
+    'Advance Reference': '',
+    'Advance Notes': '',
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(exportRows);

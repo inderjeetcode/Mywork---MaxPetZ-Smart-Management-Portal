@@ -1,7 +1,10 @@
-import React, { useState, useRef } from 'react';
-import { X, CreditCard, AlertCircle, CheckCircle, Wallet, Info } from 'lucide-react';
+import React, { useState, useRef, useMemo } from 'react';
+import { X, CreditCard, AlertCircle, CheckCircle, Wallet } from 'lucide-react';
 import { CartDueRecord, CartDuePaymentMethod } from '../../types';
 import { useCartDue } from '../../context/CartDueContext';
+import { useDues } from '../../context/DuesContext';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
+import { computeGlobalAdvancePreview } from '../../services/globalAdvanceEngine';
 import { formatCurrency } from '../../utils/formatters';
 
 interface RecordPaymentModalProps {
@@ -15,7 +18,9 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { recordPayment } = useCartDue();
+  const { recordPayment, records: cartRecords, refreshData: refreshCartData } = useCartDue();
+  const { invoices, refreshData: refreshDues } = useDues();
+  const { refreshGlobalAdvances } = useGlobalAdvance();
 
   const [paymentType, setPaymentType] = useState<'full' | 'partial' | 'custom'>('full');
   const [amountStr, setAmountStr] = useState<string>(String(record.remaining_amount));
@@ -28,7 +33,20 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
 
   const parsedAmount = parseFloat(amountStr) || 0;
   const isExcess = parsedAmount > record.remaining_amount;
-  const excessAmount = isExcess ? parsedAmount - record.remaining_amount : 0;
+  const excessAmount = isExcess ? Math.round((parsedAmount - record.remaining_amount) * 100) / 100 : 0;
+
+  // Live preview of where the excess portion will route oldest-first across Invoice Dues & other Cart Due records
+  const excessRoutingPreview = useMemo(() => {
+    if (!isExcess || excessAmount <= 0) return null;
+    const otherCartRecords = cartRecords.filter(r => r.id !== record.id);
+    return computeGlobalAdvancePreview({
+      clientId: record.client_id,
+      clientName: record.client_name,
+      advanceAmount: excessAmount,
+      invoices,
+      cartRecords: otherCartRecords,
+    });
+  }, [isExcess, excessAmount, record.id, record.client_id, record.client_name, invoices, cartRecords]);
 
   const handlePaymentTypeChange = (type: 'full' | 'partial' | 'custom') => {
     setPaymentType(type);
@@ -63,6 +81,10 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
         setErrorMsg(res.error || 'Failed to record payment.');
         setLoading(false);
         return;
+      }
+
+      if (res.isExcess) {
+        await Promise.all([refreshDues(), refreshCartData(), refreshGlobalAdvances()]);
       }
 
       if (onSuccess) onSuccess();
@@ -189,17 +211,29 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
             />
           </div>
 
-          {/* Excess Amount Advance Credit Notice */}
-          {isExcess && (
-            <div className="p-3 rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-purple-800 dark:text-purple-300 flex items-start gap-2">
-              <Wallet className="w-4 h-4 shrink-0 mt-0.5 text-purple-600" />
-              <div>
-                <p className="font-semibold text-[11px]">Advance Credit Creation</p>
-                <p className="text-[10px] mt-0.5">
-                  This payment clears the entire balance of {formatCurrency(record.remaining_amount)}. The remaining{' '}
-                  <strong className="font-mono">{formatCurrency(excessAmount)}</strong> will be credited to{' '}
-                  <strong>{record.client_name}&apos;s</strong> advance credit account for future manual allocation.
-                </p>
+          {/* Excess Amount Global Advance Routing Preview */}
+          {isExcess && excessRoutingPreview && (
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 space-y-1.5">
+              <div className="flex items-start gap-2">
+                <Wallet className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                <div>
+                  <p className="font-semibold text-[11px]">
+                    Global Excess Routing ({formatCurrency(excessAmount)} Excess Over This Cart Due)
+                  </p>
+                  {excessRoutingPreview.reviewRequired ? (
+                    <p className="text-[10px] mt-0.5 text-amber-700 dark:text-amber-300">
+                      Client ID check flagged ({excessRoutingPreview.reviewReason}). Excess {formatCurrency(excessAmount)} will be placed in Global Advance Manual Review without auto-allocating.
+                    </p>
+                  ) : (
+                    <p className="text-[10px] mt-0.5">
+                      Clears this Cart Due ({formatCurrency(record.remaining_amount)}), then routes excess{' '}
+                      <strong className="font-mono">{formatCurrency(excessAmount)}</strong> oldest-first across open balances:
+                      Invoice Dues <strong className="font-mono">{formatCurrency(excessRoutingPreview.proposedInvoiceAllocation)}</strong>,
+                      Other Cart Due <strong className="font-mono">{formatCurrency(excessRoutingPreview.proposedCartDueAllocation)}</strong>,
+                      Held Advance Credit <strong className="font-mono">{formatCurrency(excessRoutingPreview.excessAvailableAdvanceCredit)}</strong>.
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
           )}

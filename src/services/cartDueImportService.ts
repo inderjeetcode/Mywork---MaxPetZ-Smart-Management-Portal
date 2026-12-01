@@ -1,9 +1,11 @@
 import * as XLSX from 'xlsx';
-import { CartDueRecord, CartDueDuplicateResolution } from '../types';
+import { CartDueRecord, CartDueDuplicateResolution, StagedImportAdvanceRow } from '../types';
+import { preserveTrimmedClientId, round2 } from './globalAdvanceEngine';
 
 export interface CartDueParsedRow {
   raw: Record<string, unknown>;
   parsed?: Omit<CartDueRecord, 'id'>;
+  stagedAdvance?: StagedImportAdvanceRow | null;
   isValid: boolean;
   errors: string[];
 }
@@ -13,6 +15,7 @@ export interface CartDueImportParseResult {
   fileSize: number;
   totalRows: number;
   validRows: Omit<CartDueRecord, 'id'>[];
+  stagedAdvances: StagedImportAdvanceRow[];
   invalidRows: { rowIndex: number; raw: Record<string, unknown>; error: string }[];
   detectedColumns: string[];
 }
@@ -83,7 +86,7 @@ export function parseCurrencyAmount(value: unknown): number {
 export function normalizeCartDueRow(
   row: Record<string, unknown>,
   index: number
-): { record?: Omit<CartDueRecord, 'id'>; error?: string } {
+): { record?: Omit<CartDueRecord, 'id'>; stagedAdvance?: StagedImportAdvanceRow | null; error?: string } {
   // Find matching keys
   const keys = Object.keys(row);
 
@@ -97,35 +100,65 @@ export function normalizeCartDueRow(
   const srNoKey = findKey(['srno', 'sr.no', 'sr_no', 'sno', 's.no', 'serialno']);
   const clientKey = findKey(['client', 'clientname', 'client_name', 'patient', 'owner']);
   const providerKey = findKey(['provider', 'providername', 'provider_name', 'doctor', 'vet']);
+  const clinicKey = findKey(['clinic', 'clinicname', 'clinic_name', 'branch', 'hospital', 'center', 'centre']);
   const dateKey = findKey(['date', 'recorddate', 'record_date', 'invoicedate']);
   const extensionKey = findKey(['extension', 'outstanding', 'dueamount', 'amount', 'cartdue', 'balance', 'ext']);
   const clientIdKey = findKey(['clientid', 'client id', 'client_id', 'custid', 'id']);
 
+  const advAmountKey = findKey(['advanceamount', 'advance', 'advamount', 'prepaidamount', 'advancereceived', 'advancecredit']);
+  const advDateKey = findKey(['advancedate', 'advdate', 'advancereceiveddate']);
+  const advRefKey = findKey(['advancereference', 'advanceref', 'advreference', 'advref', 'advancetxnid']);
+  const advNotesKey = findKey(['advancenotes', 'advnotes', 'advancenote', 'advanceremarks']);
+
   const clientName = clientKey && row[clientKey] ? String(row[clientKey]).trim() : '';
   const providerName = providerKey && row[providerKey] ? String(row[providerKey]).trim() : 'General Provider';
+  const rawClinicName = clinicKey && row[clinicKey] !== undefined ? String(row[clinicKey]).trim() : '';
+  const clinicName = rawClinicName.length > 0 ? rawClinicName : null;
   const rawDate = dateKey ? row[dateKey] : undefined;
   const rawAmount = extensionKey ? row[extensionKey] : 0;
-  const rawClientId = clientIdKey && row[clientIdKey] !== undefined ? String(row[clientIdKey]).trim() : '';
+  const rawClientId = clientIdKey && row[clientIdKey] !== undefined ? preserveTrimmedClientId(String(row[clientIdKey])) : '';
 
   if (!clientName) {
     return { error: `Row ${index + 1}: Missing Client Name` };
   }
 
   const outstandingAmount = parseCurrencyAmount(rawAmount);
-  if (outstandingAmount <= 0 && rawAmount !== 0) {
+  const advanceAmount = advAmountKey ? round2(Math.max(0, parseCurrencyAmount(row[advAmountKey]))) : 0;
+
+  if (outstandingAmount <= 0 && rawAmount !== 0 && rawAmount !== '' && advanceAmount <= 0) {
     return { error: `Row ${index + 1}: Invalid Extension amount (${rawAmount}) for Client "${clientName}"` };
   }
 
   const recordDate = normalizeExcelDate(rawDate);
   const clientId = rawClientId;
-
   const srNo = srNoKey && row[srNoKey] !== undefined ? String(row[srNoKey]).trim() : index + 1;
+
+  const advanceDate = advDateKey && row[advDateKey] ? normalizeExcelDate(row[advDateKey]) : recordDate;
+  const advanceRef = advRefKey && row[advRefKey] ? String(row[advRefKey]).trim() : '';
+  const advanceNotes = advNotesKey && row[advNotesKey] ? String(row[advNotesKey]).trim() : '';
+
+  const stagedAdvance: StagedImportAdvanceRow | null =
+    advanceAmount > 0
+      ? {
+          rowIndex: index + 1,
+          clientId,
+          clientName,
+          advanceAmount,
+          advanceDate,
+          paymentMode: 'UPI',
+          referenceNo: advanceRef,
+          notes: advanceNotes || `Imported via Cart Due sheet (Sr #${srNo})`,
+          sourceModule: 'CART_DUE',
+          idempotencyKey: `imp:CART:${srNo}:${clientId || 'NOID'}:${advanceRef || `ROW${index + 1}`}:${advanceDate}:${advanceAmount.toFixed(2)}`,
+        }
+      : null;
 
   const record: Omit<CartDueRecord, 'id'> = {
     sr_no: srNo,
     client_id: clientId,
     client_name: clientName,
     provider_name: providerName,
+    clinic_name: clinicName,
     record_date: recordDate,
     original_amount: outstandingAmount,
     paid_amount: 0,
@@ -135,7 +168,7 @@ export function normalizeCartDueRow(
     updated_at: new Date().toISOString(),
   };
 
-  return { record };
+  return { record, stagedAdvance };
 }
 
 /**
@@ -150,6 +183,7 @@ export async function parseCartDueFile(file: File): Promise<CartDueImportParseRe
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' });
 
   const validRows: Omit<CartDueRecord, 'id'>[] = [];
+  const stagedAdvances: StagedImportAdvanceRow[] = [];
   const invalidRows: { rowIndex: number; raw: Record<string, unknown>; error: string }[] = [];
 
   const detectedColumns = rawRows.length > 0 ? Object.keys(rawRows[0]) : [];
@@ -159,9 +193,15 @@ export async function parseCartDueFile(file: File): Promise<CartDueImportParseRe
     const hasValues = Object.values(row).some(v => v !== null && v !== undefined && String(v).trim() !== '');
     if (!hasValues) return;
 
-    const { record, error } = normalizeCartDueRow(row, idx);
+    const { record, stagedAdvance, error } = normalizeCartDueRow(row, idx);
     if (record) {
-      validRows.push(record);
+      // Only create a Cart Due debt row when original_amount > 0 OR no advance-only deposit
+      if (record.original_amount > 0 || !stagedAdvance) {
+        validRows.push(record);
+      }
+      if (stagedAdvance) {
+        stagedAdvances.push(stagedAdvance);
+      }
     } else {
       invalidRows.push({
         rowIndex: idx + 2, // Excel 1-indexed with header
@@ -176,6 +216,7 @@ export async function parseCartDueFile(file: File): Promise<CartDueImportParseRe
     fileSize: file.size,
     totalRows: rawRows.length,
     validRows,
+    stagedAdvances,
     invalidRows,
     detectedColumns,
   };
@@ -235,6 +276,10 @@ export function downloadCartDueAutoFormatTemplate(): void {
       'Date': '2026-10-14',
       'Extension': 18500,
       'Client id': '001082',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
     },
     {
       'Sr.No': 2,
@@ -243,6 +288,10 @@ export function downloadCartDueAutoFormatTemplate(): void {
       'Date': '2026-10-18',
       'Extension': 34200,
       'Client id': '001095',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
     },
     {
       'Sr.No': 3,
@@ -251,6 +300,10 @@ export function downloadCartDueAutoFormatTemplate(): void {
       'Date': '2026-10-22',
       'Extension': 9400,
       'Client id': '001103',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
     },
     {
       'Sr.No': 4,
@@ -259,6 +312,10 @@ export function downloadCartDueAutoFormatTemplate(): void {
       'Date': '2026-10-25',
       'Extension': 27500,
       'Client id': '001119',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
     },
     {
       'Sr.No': 5,
@@ -267,6 +324,10 @@ export function downloadCartDueAutoFormatTemplate(): void {
       'Date': '2026-10-28',
       'Extension': 14800,
       'Client id': '001142',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
     },
   ];
 
@@ -284,7 +345,10 @@ export function exportCartDueRecordsToExcel(records: CartDueRecord[], fileName =
     'Sr.No': r.sr_no ?? idx + 1,
     'Client id': r.client_id,
     'Client': r.client_name,
+    'Category': r.client_type || 'NORMAL',
+    'NGO Name': r.ngo_name || '',
     'Provider': r.provider_name,
+    'Clinic': r.resolved_clinic_name || r.clinic_name || 'Unassigned Clinic',
     'Date': r.record_date,
     'Original Cart Due (Extension)': r.original_amount,
     'Paid Amount': r.paid_amount,
@@ -295,5 +359,5 @@ export function exportCartDueRecordsToExcel(records: CartDueRecord[], fileName =
   const worksheet = XLSX.utils.json_to_sheet(exportData);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Cart Due Report');
-  XLSX.writeFile(workbook, fileName);
+  XLSX.writeFile(workbook, fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`);
 }

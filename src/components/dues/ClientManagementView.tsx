@@ -1,16 +1,16 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Users, 
-  Search, 
-  Download, 
-  Building2, 
-  Eye, 
-  X, 
-  FileText 
+import {
+  Users,
+  Search,
+  Download,
+  X,
+  Wallet,
 } from 'lucide-react';
 import { useDues } from '../../context/DuesContext';
-import { formatINR, formatIndianNumber, exportToCSV } from '../../utils/formatters';
-import { Invoice } from '../../types';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
+import { normalizeClientIdKey } from '../../services/globalAdvanceEngine';
+import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
+import { formatINR, formatCurrency, exportToCSV } from '../../utils/formatters';
 
 interface ClientRecord {
   key: string;
@@ -26,8 +26,18 @@ interface ClientRecord {
 
 export const ClientManagementView: React.FC = () => {
   const { filteredInvoices } = useDues();
+  const { clientSummaries: globalClientSummaries } = useGlobalAdvance();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
+  const [advanceModalClient, setAdvanceModalClient] = useState<{ id: string; name: string } | null>(null);
+
+  const globalSummaryByNormId = useMemo(() => {
+    const map = new Map<string, (typeof globalClientSummaries)[0]>();
+    globalClientSummaries.forEach(cs => {
+      map.set(cs.normalizedClientId, cs);
+    });
+    return map;
+  }, [globalClientSummaries]);
 
   // Group invoices by client
   const clientsList = useMemo(() => {
@@ -142,64 +152,93 @@ export const ClientManagementView: React.FC = () => {
                 <th className="py-2.5 px-3 text-center">Type</th>
                 <th className="py-2.5 px-3">Associated Clinics</th>
                 <th className="py-2.5 px-3 text-right">Invoices</th>
-                <th className="py-2.5 px-3 text-right">Total Billed</th>
-                <th className="py-2.5 px-3 text-right">Outstanding Balance</th>
+                <th className="py-2.5 px-3 text-right">Invoice Due</th>
+                <th className="py-2.5 px-3 text-right">Global Combined Due</th>
+                <th className="py-2.5 px-3 text-right">Avail. Advance</th>
                 <th className="py-2.5 px-3 text-center">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
               {filteredClients.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={10} className="py-8 text-center text-slate-400">
                     No clients found matching query.
                   </td>
                 </tr>
               ) : (
-                filteredClients.map(c => (
-                  <tr
-                    key={c.key}
-                    onClick={() => setSelectedClientKey(c.key)}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
-                  >
-                    <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-blue-400">
-                      {c.client_id || <span className="text-slate-400 font-normal">Unassigned</span>}
-                    </td>
-                    <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-slate-100">
-                      {c.client_name}
-                      {c.ngo_name && (
-                        <div className="text-[10px] text-emerald-600 font-normal">
-                          Linked NGO: {c.ngo_name}
+                filteredClients.map(c => {
+                  const globalInfo = c.client_id
+                    ? globalSummaryByNormId.get(normalizeClientIdKey(c.client_id))
+                    : undefined;
+                  return (
+                    <tr
+                      key={c.key}
+                      onClick={() => setSelectedClientKey(c.key)}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-blue-400">
+                        {c.client_id || <span className="text-slate-400 font-normal">Unassigned</span>}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-slate-100">
+                        {c.client_name}
+                        {c.ngo_name && (
+                          <div className="text-[10px] text-emerald-600 font-normal">
+                            Linked NGO: {c.ngo_name}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                            c.client_type === 'NGO'
+                              ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600'
+                              : c.client_type === 'NON_NGO'
+                              ? 'bg-blue-50 dark:bg-blue-950 text-blue-600'
+                              : 'bg-amber-50 dark:bg-amber-950 text-amber-600'
+                          }`}
+                        >
+                          {c.client_type}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500 max-w-xs truncate">
+                        {c.clinics.join(', ')}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">{c.total_invoices}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-red-600 dark:text-red-400">
+                        {formatINR(c.total_outstanding)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-blue-600 dark:text-blue-400 font-semibold">
+                        {globalInfo ? formatCurrency(globalInfo.combinedOutstanding) : formatINR(c.total_outstanding)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-amber-600 dark:text-amber-400 font-semibold">
+                        {globalInfo && globalInfo.availableAdvanceCredit > 0
+                          ? formatCurrency(globalInfo.availableAdvanceCredit)
+                          : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedClientKey(c.key)}
+                            className="text-blue-600 hover:underline text-[11px] font-semibold"
+                          >
+                            Bills
+                          </button>
+                          {c.client_id && (
+                            <button
+                              type="button"
+                              onClick={() => setAdvanceModalClient({ id: c.client_id!, name: c.client_name })}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold"
+                            >
+                              <Wallet className="w-3 h-3" />
+                              <span>Advance</span>
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
-                          c.client_type === 'NGO'
-                            ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600'
-                            : c.client_type === 'NON_NGO'
-                            ? 'bg-blue-50 dark:bg-blue-950 text-blue-600'
-                            : 'bg-amber-50 dark:bg-amber-950 text-amber-600'
-                        }`}
-                      >
-                        {c.client_type}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-500 max-w-xs truncate">
-                      {c.clinics.join(', ')}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono">{c.total_invoices}</td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-500">{formatINR(c.total_billed)}</td>
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-red-600 dark:text-red-400">
-                      {formatINR(c.total_outstanding)}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <button className="text-blue-600 hover:underline text-[11px] font-semibold">
-                        View Bills
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -271,6 +310,14 @@ export const ClientManagementView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {advanceModalClient && (
+        <GlobalAdvancePreviewModal
+          mode="receive"
+          initialClientId={advanceModalClient.id}
+          initialClientName={advanceModalClient.name}
+          onClose={() => setAdvanceModalClient(null)}
+        />
       )}
     </div>
   );

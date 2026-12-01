@@ -10,37 +10,63 @@ import {
   Edit2,
   Trash2,
   CheckCircle2,
+  CreditCard,
+  Wallet,
 } from 'lucide-react';
 import { useCartDue } from '../../context/CartDueContext';
-import { CartDueRecord } from '../../types';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
+import { CartDueRecord, ClientAdvanceTransaction, GlobalAdvanceClientSummary } from '../../types';
+import { normalizeClientIdKey } from '../../services/globalAdvanceEngine';
+import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { AddFollowupModal } from './AddFollowupModal';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 
-const getClientKey = (clientId: string, clientName: string) => {
-  const cleanId = (clientId || '').trim();
-  return cleanId ? cleanId.toUpperCase() : `UNCLASSIFIED:${clientName.trim().toUpperCase()}`;
+const getRecordClientKey = (r: { id: string; client_id?: string | null }) => {
+  const cleanId = (r.client_id || '').trim();
+  return cleanId ? cleanId.toUpperCase() : `UNCLASSIFIED_REC:${r.id}`;
 };
 
 export const CartDueClientsView: React.FC = () => {
   const {
     clientSummaries,
-    records,
+    filteredRecords,
     payments,
     followups,
     advanceCredits,
+    availableClinics,
+    availableProviders,
     addCartDueRecord,
     updateCartDueRecord,
     deleteCartDueRecord,
   } = useCartDue();
 
+  const {
+    transactions: globalTransactions,
+    allocations: globalAllocations,
+    clientSummaries: globalClientSummaries,
+  } = useGlobalAdvance();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
   const [clientTypeFilter, setClientTypeFilter] = useState<'all' | 'ngo' | 'normal' | 'unclassified'>('all');
+  const [clinicFilter, setClinicFilter] = useState('ALL');
+  const [providerFilter, setProviderFilter] = useState('ALL');
+  const [minOutstanding, setMinOutstanding] = useState('');
+  const [maxOutstanding, setMaxOutstanding] = useState('');
 
   // Modals
   const [paymentRecord, setPaymentRecord] = useState<CartDueRecord | null>(null);
-  const [followupClient, setFollowupClient] = useState<{ id: string; name: string } | null>(null);
+  const [followupClient, setFollowupClient] = useState<{ id: string; name: string; provider?: string } | null>(null);
+
+  // Global Advance Preview Modal State
+  const [globalAdvanceModal, setGlobalAdvanceModal] = useState<{
+    mode: 'receive' | 'allocate';
+    clientId: string;
+    clientName: string;
+    existingTransaction?: ClientAdvanceTransaction;
+  } | null>(null);
+  const [globalAdvanceBanner, setGlobalAdvanceBanner] = useState<string | null>(null);
 
   // Add/Edit Record Modal state
   const [recordModalOpen, setRecordModalOpen] = useState(false);
@@ -50,6 +76,7 @@ export const CartDueClientsView: React.FC = () => {
     client_id: '',
     client_name: '',
     provider_name: '',
+    clinic_name: '',
     record_date: new Date().toISOString().split('T')[0],
     original_amount: '',
     notes: '',
@@ -59,13 +86,14 @@ export const CartDueClientsView: React.FC = () => {
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [confirmDeleteRecordId, setConfirmDeleteRecordId] = useState<string | null>(null);
 
-  const openAddRecordModal = (prefill?: { client_id?: string; client_name?: string }) => {
+  const openAddRecordModal = (prefill?: { client_id?: string; client_name?: string; clinic_name?: string }) => {
     setEditingRecord(null);
     setRecForm({
       sr_no: '',
       client_id: prefill?.client_id ?? '',
       client_name: prefill?.client_name ?? '',
       provider_name: '',
+      clinic_name: prefill?.clinic_name && prefill.clinic_name !== 'Unassigned Clinic' ? prefill.clinic_name : '',
       record_date: new Date().toISOString().split('T')[0],
       original_amount: '',
       notes: '',
@@ -81,6 +109,7 @@ export const CartDueClientsView: React.FC = () => {
       client_id: rec.client_id || '',
       client_name: rec.client_name,
       provider_name: rec.provider_name,
+      clinic_name: rec.clinic_name || '',
       record_date: rec.record_date,
       original_amount: String(rec.original_amount),
       notes: rec.notes || '',
@@ -105,6 +134,7 @@ export const CartDueClientsView: React.FC = () => {
         client_id: recForm.client_id.trim(),
         client_name: recForm.client_name.trim(),
         provider_name: recForm.provider_name.trim(),
+        clinic_name: recForm.clinic_name.trim() || null,
         record_date: recForm.record_date,
         original_amount: amount,
         notes: recForm.notes.trim() || undefined,
@@ -114,13 +144,16 @@ export const CartDueClientsView: React.FC = () => {
         setRecError(res.error || 'Failed to update record.');
         return;
       }
-      setSelectedClientKey(getClientKey(recForm.client_id, recForm.client_name));
+      setSelectedClientKey(
+        getRecordClientKey({ id: editingRecord.id, client_id: recForm.client_id })
+      );
     } else {
       const res = await addCartDueRecord({
         sr_no: recForm.sr_no.trim() || undefined,
         client_id: recForm.client_id.trim(),
         client_name: recForm.client_name.trim(),
         provider_name: recForm.provider_name.trim(),
+        clinic_name: recForm.clinic_name.trim() || null,
         record_date: recForm.record_date,
         original_amount: amount,
         notes: recForm.notes.trim() || undefined,
@@ -146,6 +179,9 @@ export const CartDueClientsView: React.FC = () => {
 
   // Filtered Client Summaries
   const filteredClients = useMemo(() => {
+    const minVal = minOutstanding.trim() !== '' ? parseFloat(minOutstanding) : null;
+    const maxVal = maxOutstanding.trim() !== '' ? parseFloat(maxOutstanding) : null;
+
     return clientSummaries.filter(c => {
       if (clientTypeFilter !== 'all') {
         if (clientTypeFilter === 'ngo' && c.client_type !== 'NGO') return false;
@@ -153,31 +189,45 @@ export const CartDueClientsView: React.FC = () => {
         if (clientTypeFilter === 'unclassified' && c.client_type !== 'UNCLASSIFIED') return false;
       }
 
+      if (clinicFilter !== 'ALL' && c.clinic_name !== clinicFilter) {
+        return false;
+      }
+
+      if (providerFilter !== 'ALL' && !c.providers.includes(providerFilter)) {
+        return false;
+      }
+
+      if (minVal !== null && !isNaN(minVal) && c.remaining_due < minVal) {
+        return false;
+      }
+      if (maxVal !== null && !isNaN(maxVal) && c.remaining_due > maxVal) {
+        return false;
+      }
+
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matches =
           c.client_name.toLowerCase().includes(q) ||
           c.client_id.toLowerCase().includes(q) ||
+          c.clinic_name.toLowerCase().includes(q) ||
           (c.ngo_name && c.ngo_name.toLowerCase().includes(q));
         if (!matches) return false;
       }
 
       return true;
     });
-  }, [clientSummaries, searchQuery, clientTypeFilter]);
+  }, [clientSummaries, searchQuery, clientTypeFilter, clinicFilter, providerFilter, minOutstanding, maxOutstanding]);
 
   // Selected Client Data for Detail Drawer
   const activeClientSummary = useMemo(() => {
     if (!selectedClientKey) return null;
-    return (
-      clientSummaries.find(c => getClientKey(c.client_id, c.client_name) === selectedClientKey) || null
-    );
+    return clientSummaries.find(c => c.client_key === selectedClientKey) || null;
   }, [selectedClientKey, clientSummaries]);
 
   const activeClientRecords = useMemo(() => {
     if (!selectedClientKey) return [];
-    return records.filter(r => getClientKey(r.client_id, r.client_name) === selectedClientKey);
-  }, [selectedClientKey, records]);
+    return filteredRecords.filter(r => getRecordClientKey(r) === selectedClientKey);
+  }, [selectedClientKey, filteredRecords]);
 
   const activeClientPayments = useMemo(() => {
     if (!activeClientSummary) return [];
@@ -193,78 +243,204 @@ export const CartDueClientsView: React.FC = () => {
     if (!activeClientSummary) return [];
     const normId = activeClientSummary.client_id.trim().toUpperCase();
     if (!normId) {
-      const targetName = activeClientSummary.client_name.trim().toLowerCase();
-      return followups.filter(f => f.client_name.trim().toLowerCase() === targetName);
+      const recIds = new Set(activeClientRecords.map(r => r.id));
+      return followups.filter(f => (f.record_id ? recIds.has(f.record_id) : false));
     }
     return followups.filter(f => (f.client_id || '').trim().toUpperCase() === normId);
-  }, [activeClientSummary, followups]);
+  }, [activeClientSummary, activeClientRecords, followups]);
 
-  const activeClientCredit = useMemo(() => {
+  const globalClientMap = useMemo(() => {
+    const map = new Map<string, GlobalAdvanceClientSummary>();
+    globalClientSummaries.forEach(item => {
+      map.set(item.normalizedClientId, item);
+    });
+    return map;
+  }, [globalClientSummaries]);
+
+  const activeGlobalTxByClient = useMemo(() => {
+    const map = new Map<string, ClientAdvanceTransaction>();
+    const sorted = [...globalTransactions]
+      .filter(
+        t =>
+          Number(t.available_amount) > 0 &&
+          t.review_status !== 'NEEDS_REVIEW' &&
+          t.review_status !== 'REJECTED'
+      )
+      .sort((a, b) => a.advance_date.localeCompare(b.advance_date));
+    for (const tx of sorted) {
+      const key = normalizeClientIdKey(tx.client_id);
+      if (key && !map.has(key)) {
+        map.set(key, tx);
+      }
+    }
+    return map;
+  }, [globalTransactions]);
+
+  const activeClientGlobalSummary = useMemo(() => {
+    if (!activeClientSummary || !activeClientSummary.client_id.trim()) return null;
+    return globalClientMap.get(normalizeClientIdKey(activeClientSummary.client_id)) || null;
+  }, [activeClientSummary, globalClientMap]);
+
+  const activeClientGlobalCredit = useMemo(() => {
     if (!activeClientSummary || !activeClientSummary.client_id.trim()) return 0;
-    const normId = activeClientSummary.client_id.trim().toUpperCase();
-    const found = advanceCredits.find(a => a.client_id.trim().toUpperCase() === normId);
-    return found ? found.available_credit : 0;
-  }, [activeClientSummary, advanceCredits]);
+    const normKey = normalizeClientIdKey(activeClientSummary.client_id);
+    const centralBal = globalClientMap.get(normKey)?.availableAdvanceCredit ?? 0;
+    if (centralBal > 0) return centralBal;
+    const legacy = advanceCredits.find(a => normalizeClientIdKey(a.client_id) === normKey);
+    return legacy ? legacy.available_credit : 0;
+  }, [activeClientSummary, globalClientMap, advanceCredits]);
+
+  const activeClientGlobalAllocations = useMemo(() => {
+    if (!activeClientSummary || !activeClientSummary.client_id.trim()) return [];
+    const normKey = normalizeClientIdKey(activeClientSummary.client_id);
+    return globalAllocations.filter(al => normalizeClientIdKey(al.client_id) === normKey);
+  }, [activeClientSummary, globalAllocations]);
+
+  const openGlobalAdvanceModalForClient = (
+    clientId: string,
+    clientName: string,
+    preferAllocate = false
+  ) => {
+    const normKey = normalizeClientIdKey(clientId);
+    const existingTx = normKey ? activeGlobalTxByClient.get(normKey) : undefined;
+    const globalSum = normKey ? globalClientMap.get(normKey) : undefined;
+    if (preferAllocate && existingTx && (globalSum?.combinedOutstanding ?? 0) > 0) {
+      setGlobalAdvanceModal({
+        mode: 'allocate',
+        clientId: existingTx.client_id,
+        clientName: existingTx.client_name,
+        existingTransaction: existingTx,
+      });
+    } else {
+      setGlobalAdvanceModal({
+        mode: 'receive',
+        clientId,
+        clientName,
+      });
+    }
+  };
 
   return (
     <div className="space-y-6">
-      {/* Header & Search */}
-      <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <Users className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <span>Cart Due Client Accounts ({clientSummaries.length})</span>
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Dedicated client directory tracking provider dues, advance credits, and collection history
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Category Filter Pills */}
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-lg">
-            {(['all', 'ngo', 'normal', 'unclassified'] as const).map(cat => (
-              <button
-                key={cat}
-                onClick={() => setClientTypeFilter(cat)}
-                className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition-colors ${
-                  clientTypeFilter === cat
-                    ? cat === 'ngo'
-                      ? 'bg-amber-500 text-white'
-                      : cat === 'normal'
-                      ? 'bg-blue-600 text-white'
-                      : cat === 'unclassified'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {cat === 'all' ? 'All' : cat === 'ngo' ? 'NGO' : cat === 'normal' ? 'Normal' : 'Unclassified'}
-              </button>
-            ))}
+      {/* Header & Filters */}
+      <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Users className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <span>Cart Due Client Management ({filteredClients.length})</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Consolidated exclusively by normalized Client ID — records with blank Client IDs remain isolated
+            </p>
           </div>
 
-          {/* Search by Client Name or Client ID */}
-          <div className="relative w-full sm:w-56">
-            <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Category Filter Pills */}
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-lg">
+              {(['all', 'ngo', 'normal', 'unclassified'] as const).map(cat => (
+                <button
+                  key={cat}
+                  onClick={() => setClientTypeFilter(cat)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition-colors ${
+                    clientTypeFilter === cat
+                      ? cat === 'ngo'
+                        ? 'bg-amber-500 text-white'
+                        : cat === 'normal'
+                        ? 'bg-blue-600 text-white'
+                        : cat === 'unclassified'
+                        ? 'bg-slate-700 text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {cat === 'all' ? 'All' : cat === 'ngo' ? 'NGO' : cat === 'normal' ? 'Normal' : 'Unclassified'}
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={() => openAddRecordModal()}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Cart Record</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Local Search, Clinic, Provider & Amount Range Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <div className="relative lg:col-span-2">
+            <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
             <input
               type="text"
-              placeholder="Search Client Name or ID..."
+              placeholder="Search Client Name, Client ID, NGO, or Clinic..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             />
           </div>
 
-          <button
-            onClick={() => openAddRecordModal()}
-            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors"
+          <select
+            value={clinicFilter}
+            onChange={e => setClinicFilter(e.target.value)}
+            className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Cart Record</span>
-          </button>
+            <option value="ALL">All Clinics ({availableClinics.length})</option>
+            {availableClinics.map(cl => (
+              <option key={cl} value={cl}>
+                {cl}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={providerFilter}
+            onChange={e => setProviderFilter(e.target.value)}
+            className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+          >
+            <option value="ALL">All Providers ({availableProviders.length})</option>
+            {availableProviders.map(pr => (
+              <option key={pr} value={pr}>
+                {pr}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="number"
+              placeholder="Min Due ₹"
+              value={minOutstanding}
+              onChange={e => setMinOutstanding(e.target.value)}
+              className="w-1/2 px-2 py-1.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+            <input
+              type="number"
+              placeholder="Max Due ₹"
+              value={maxOutstanding}
+              onChange={e => setMaxOutstanding(e.target.value)}
+              className="w-1/2 px-2 py-1.5 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
         </div>
       </div>
+
+      {globalAdvanceBanner && (
+        <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>{globalAdvanceBanner}</span>
+          </div>
+          <button
+            onClick={() => setGlobalAdvanceBanner(null)}
+            className="text-emerald-600 hover:text-emerald-800 text-xs font-semibold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Clients Table */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
@@ -278,30 +454,44 @@ export const CartDueClientsView: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
                   <th className="py-2.5 px-3">Client ID</th>
-                  <th className="py-2.5 px-3">Client Name</th>
-                  <th className="py-2.5 px-3">Associated Providers</th>
-                  <th className="py-2.5 px-3 text-right">Original Cart Due</th>
-                  <th className="py-2.5 px-3 text-right">Paid Amount</th>
-                  <th className="py-2.5 px-3 text-right">Remaining Due</th>
-                  <th className="py-2.5 px-3 text-right">Advance Credit</th>
-                  <th className="py-2.5 px-3 text-center">Follow-up</th>
+                  <th className="py-2.5 px-3">Client &amp; Category</th>
+                  <th className="py-2.5 px-3">Verified Clinic</th>
+                  <th className="py-2.5 px-3">Providers</th>
+                  <th className="py-2.5 px-3 text-right">Records</th>
+                  <th className="py-2.5 px-3 text-right">Original Due</th>
+                  <th className="py-2.5 px-3 text-right">Collections</th>
+                  <th className="py-2.5 px-3 text-right">Remaining Cart</th>
+                  <th className="py-2.5 px-3 text-right">Combined Due</th>
+                  <th className="py-2.5 px-3 text-right">Global Advance</th>
+                  <th className="py-2.5 px-3">Follow-up</th>
+                  <th className="py-2.5 px-3 text-center">Client Status</th>
                   <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredClients.map(client => {
-                  const key = getClientKey(client.client_id, client.client_name);
+                  const firstOpenRecord = filteredRecords.find(
+                    r => getRecordClientKey(r) === client.client_key && r.remaining_amount > 0
+                  );
+                  const normKey = normalizeClientIdKey(client.client_id);
+                  const globalSum = normKey ? globalClientMap.get(normKey) : undefined;
+                  const combinedDue = globalSum ? globalSum.combinedOutstanding : client.remaining_due;
+                  const globalCredit =
+                    globalSum && globalSum.availableAdvanceCredit > 0
+                      ? globalSum.availableAdvanceCredit
+                      : client.available_advance_credit;
+                  const hasActiveCentralTx = !!(normKey && activeGlobalTxByClient.has(normKey));
                   return (
                     <tr
-                      key={key}
+                      key={client.client_key}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
                       onClick={() => {
                         setDrawerError(null);
                         setConfirmDeleteRecordId(null);
-                        setSelectedClientKey(key);
+                        setSelectedClientKey(client.client_key);
                       }}
                     >
-                      <td className="py-3 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                      <td className="py-3 px-3 font-mono font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         {client.client_id ? (
                           client.client_id
                         ) : (
@@ -330,28 +520,46 @@ export const CartDueClientsView: React.FC = () => {
                             {client.ngo_name}
                           </div>
                         )}
-                        <span className="block text-[10px] font-normal text-slate-400">
-                          {client.record_count} total record{client.record_count === 1 ? '' : 's'} ({client.open_records_count} open)
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`text-[11px] ${
+                            client.clinic_source === 'UNASSIGNED'
+                              ? 'text-slate-400 italic'
+                              : 'text-sky-700 dark:text-sky-300 font-medium'
+                          }`}
+                        >
+                          {client.clinic_name}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-400 max-w-xs truncate">
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-400 max-w-[160px] truncate">
                         {client.providers.join(', ') || 'General Provider'}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono text-slate-600 dark:text-slate-400">
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {client.record_count}
+                        <span className="block text-[10px] text-slate-400">({client.open_records_count} open)</span>
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                         {formatCurrency(client.total_original_due)}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400">
-                        {formatCurrency(client.total_paid)}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {formatCurrency(client.total_collections_received)}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-blue-600 dark:text-blue-400">
                         {formatCurrency(client.remaining_due)}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono text-purple-600 dark:text-purple-400 font-semibold">
-                        {client.available_advance_credit > 0
-                          ? formatCurrency(client.available_advance_credit)
-                          : '—'}
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                        {formatCurrency(combinedDue)}
+                        {globalSum && globalSum.invoiceOutstanding > 0 && (
+                          <span className="block text-[10px] font-normal text-amber-600 dark:text-amber-400">
+                            +{formatCurrency(globalSum.invoiceOutstanding)} Inv
+                          </span>
+                        )}
                       </td>
-                      <td className="py-3 px-3 text-center">
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-purple-600 dark:text-purple-400 font-semibold">
+                        {globalCredit > 0 ? formatCurrency(globalCredit) : '—'}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
                         <span
                           className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
                             client.followup_status === 'Overdue'
@@ -365,19 +573,82 @@ export const CartDueClientsView: React.FC = () => {
                         >
                           {client.followup_status === 'None' ? 'No Call' : client.followup_status}
                         </span>
+                        {(client.next_followup_date || client.last_followup_date) && (
+                          <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                            {client.next_followup_date
+                              ? `Next: ${formatDate(client.next_followup_date)}`
+                              : `Last: ${formatDate(client.last_followup_date!)}`}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            client.client_status === 'Cleared'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : client.client_status === 'Overdue Follow-up'
+                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                              : client.client_status === 'Partial Payment'
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                              : 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          }`}
+                        >
+                          {client.client_status}
+                        </span>
                       </td>
                       <td className="py-3 px-3 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                        <button
-                          onClick={() => {
-                            setDrawerError(null);
-                            setConfirmDeleteRecordId(null);
-                            setSelectedClientKey(key);
-                          }}
-                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                          title="View Full Client Ledger"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {firstOpenRecord && (
+                            <button
+                              onClick={() => setPaymentRecord(firstOpenRecord)}
+                              className="p-1 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50"
+                              title="Record Payment"
+                            >
+                              <CreditCard className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() =>
+                              openGlobalAdvanceModalForClient(
+                                client.client_id,
+                                client.client_name,
+                                hasActiveCentralTx && combinedDue > 0
+                              )
+                            }
+                            className="p-1 rounded text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-950/50"
+                            title={
+                              hasActiveCentralTx && combinedDue > 0
+                                ? 'Allocate Global Advance Credit (Invoice + Cart Due)'
+                                : 'Receive / Preview Global Advance'
+                            }
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              setFollowupClient({
+                                id: client.client_id,
+                                name: client.client_name,
+                                provider: client.providers[0],
+                              })
+                            }
+                            className="p-1 rounded text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50"
+                            title="Log Follow-up"
+                          >
+                            <PhoneCall className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setDrawerError(null);
+                              setConfirmDeleteRecordId(null);
+                              setSelectedClientKey(client.client_key);
+                            }}
+                            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            title="View Full Client Ledger"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -415,7 +686,7 @@ export const CartDueClientsView: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Associated Providers: {activeClientSummary.providers.join(', ') || 'General Provider'}
+                  Clinic: {activeClientSummary.clinic_name} · Providers: {activeClientSummary.providers.join(', ') || 'General Provider'}
                 </p>
               </div>
               <button
@@ -427,7 +698,7 @@ export const CartDueClientsView: React.FC = () => {
             </div>
 
             {/* Financial Summary Strip */}
-            <div className="p-4 bg-slate-100/60 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="p-4 bg-slate-100/60 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div>
                 <span className="text-[10px] text-slate-400 block font-medium">Original Cart Due</span>
                 <span className="font-mono font-bold text-slate-900 dark:text-slate-100 text-sm">
@@ -435,21 +706,27 @@ export const CartDueClientsView: React.FC = () => {
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block font-medium">Payment Received</span>
+                <span className="text-[10px] text-slate-400 block font-medium">Cart Collections</span>
                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm">
-                  {formatCurrency(activeClientSummary.total_paid)}
+                  {formatCurrency(activeClientSummary.total_collections_received)}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block font-medium">Remaining Due</span>
+                <span className="text-[10px] text-slate-400 block font-medium">Cart Remaining</span>
                 <span className="font-mono font-bold text-blue-600 dark:text-blue-400 text-sm">
                   {formatCurrency(activeClientSummary.remaining_due)}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-400 block font-medium">Available Advance</span>
+                <span className="text-[10px] text-slate-400 block font-medium">Combined Due (Inv+Cart)</span>
+                <span className="font-mono font-bold text-amber-600 dark:text-amber-400 text-sm">
+                  {formatCurrency(activeClientGlobalSummary ? activeClientGlobalSummary.combinedOutstanding : activeClientSummary.remaining_due)}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block font-medium">Global Avail. Advance</span>
                 <span className="font-mono font-bold text-purple-600 dark:text-purple-400 text-sm">
-                  {formatCurrency(activeClientCredit)}
+                  {formatCurrency(activeClientGlobalCredit)}
                 </span>
               </div>
             </div>
@@ -461,6 +738,7 @@ export const CartDueClientsView: React.FC = () => {
                   setFollowupClient({
                     id: activeClientSummary.client_id,
                     name: activeClientSummary.client_name,
+                    provider: activeClientSummary.providers[0],
                   });
                 }}
                 className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs"
@@ -473,12 +751,35 @@ export const CartDueClientsView: React.FC = () => {
                   openAddRecordModal({
                     client_id: activeClientSummary.client_id,
                     client_name: activeClientSummary.client_name,
+                    clinic_name: activeClientSummary.clinic_name,
                   })
                 }
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Cart Record</span>
+              </button>
+              <button
+                onClick={() => {
+                  const normKey = normalizeClientIdKey(activeClientSummary.client_id);
+                  const hasActiveTx = !!(normKey && activeGlobalTxByClient.has(normKey));
+                  const combinedOut = activeClientGlobalSummary?.combinedOutstanding ?? activeClientSummary.remaining_due;
+                  openGlobalAdvanceModalForClient(
+                    activeClientSummary.client_id,
+                    activeClientSummary.client_name,
+                    hasActiveTx && combinedOut > 0
+                  );
+                }}
+                className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>
+                  {activeClientGlobalSummary &&
+                  activeClientGlobalSummary.availableAdvanceCredit > 0 &&
+                  activeClientGlobalSummary.combinedOutstanding > 0
+                    ? 'Allocate Global Advance'
+                    : 'Receive Global Advance'}
+                </span>
               </button>
             </div>
 
@@ -510,7 +811,7 @@ export const CartDueClientsView: React.FC = () => {
                           ) : null}
                         </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Date: {formatDate(r.record_date)} · Status: <span className="font-semibold">{r.status}</span>
+                          Date: {formatDate(r.record_date)} · Clinic: {r.resolved_clinic_name || 'Unassigned Clinic'} · Status: <span className="font-semibold">{r.status}</span>
                         </p>
                         {r.notes && (
                           <p className="text-[10px] text-slate-400 italic truncate mt-0.5">{r.notes}</p>
@@ -604,6 +905,40 @@ export const CartDueClientsView: React.FC = () => {
                 )}
               </div>
 
+              {/* 2b. Cross-Module Global Advance Allocations */}
+              {activeClientGlobalAllocations.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] mb-2.5">
+                    Cross-Module Global Advance Allocations ({activeClientGlobalAllocations.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {activeClientGlobalAllocations.map(al => (
+                      <div
+                        key={al.id}
+                        className="p-2.5 rounded-lg border border-purple-200 dark:border-purple-900/60 bg-purple-50/50 dark:bg-purple-950/20 flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                            <span>
+                              {al.target_module === 'INVOICE_DUES' ? 'Invoice Dues' : 'Cart Due'} ·{' '}
+                              {al.target_record_ref || al.target_record_id}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Allocated {formatDate(al.allocation_date)}
+                            {al.target_record_date ? ` · Due Date ${formatDate(al.target_record_date)}` : ''}
+                            {al.notes ? ` · ${al.notes}` : ''}
+                          </p>
+                        </div>
+                        <div className="font-mono font-bold text-purple-600 dark:text-purple-400">
+                          {formatCurrency(al.allocated_amount)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* 3. Follow-up History */}
               <div>
                 <h4 className="font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] mb-2.5">
@@ -642,6 +977,20 @@ export const CartDueClientsView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Global Client Advance Receive / Allocate Modal */}
+      {globalAdvanceModal && (
+        <GlobalAdvancePreviewModal
+          mode={globalAdvanceModal.mode}
+          initialClientId={globalAdvanceModal.clientId}
+          initialClientName={globalAdvanceModal.clientName}
+          existingTransaction={globalAdvanceModal.existingTransaction}
+          onClose={() => setGlobalAdvanceModal(null)}
+          onSuccess={msg => {
+            setGlobalAdvanceBanner(msg);
+          }}
+        />
       )}
 
       {/* Add / Edit Cart Due Record Modal */}
@@ -737,20 +1086,34 @@ export const CartDueClientsView: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Original Cart Due (Extension ₹) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  required
-                  placeholder="e.g. 12500"
-                  value={recForm.original_amount}
-                  onChange={e => setRecForm(prev => ({ ...prev, original_amount: e.target.value }))}
-                  className="w-full px-3 py-2 font-mono font-bold text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Verified Clinic (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Leave blank if unassigned"
+                    value={recForm.clinic_name}
+                    onChange={e => setRecForm(prev => ({ ...prev, clinic_name: e.target.value }))}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Original Cart Due (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    placeholder="e.g. 12500"
+                    value={recForm.original_amount}
+                    onChange={e => setRecForm(prev => ({ ...prev, original_amount: e.target.value }))}
+                    className="w-full px-3 py-2 font-mono font-bold text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
 
               <div>
@@ -802,6 +1165,7 @@ export const CartDueClientsView: React.FC = () => {
         <AddFollowupModal
           initialClientId={followupClient.id}
           initialClientName={followupClient.name}
+          initialProviderName={followupClient.provider}
           onClose={() => setFollowupClient(null)}
         />
       )}
