@@ -13,6 +13,7 @@ import {
   Plus
 } from 'lucide-react';
 import { useCartDue } from '../../context/CartDueContext';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { CartDueKpis } from './CartDueKpis';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { AddFollowupModal } from './AddFollowupModal';
@@ -48,6 +49,22 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
     overdueFollowups,
     completeFollowup,
   } = useCartDue();
+  const { totalGlobalAdvanceAvailable, transactions: globalAdvanceTxs } = useGlobalAdvance();
+
+  const combinedAvailableAdvance = Math.round((availableAdvanceCredit + totalGlobalAdvanceAvailable) * 100) / 100;
+  const globalCartCollections = Math.round(
+    globalAdvanceTxs
+      .filter(t => t.status !== 'Reversed')
+      .reduce(
+        (sum, t) =>
+          sum +
+          (t.source_module === 'CART_IMPORT' || t.source_module === 'CART_DIRECT'
+            ? Number(t.amount_received) || 0
+            : Number(t.cart_deducted) || 0),
+        0
+      ) * 100
+  ) / 100;
+  const combinedTotalCollection = Math.round((totalCollectionReceived + globalCartCollections) * 100) / 100;
 
   const [selectedRecordForPayment, setSelectedRecordForPayment] = useState<CartDueRecord | null>(null);
   const [followupModalOpen, setFollowupModalOpen] = useState(false);
@@ -67,8 +84,8 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
           totalCartRecords={0}
           todayFollowupsCount={0}
           overdueFollowupsCount={0}
-          totalCollectionReceived={0}
-          availableAdvanceCredit={0}
+          totalCollectionReceived={combinedTotalCollection}
+          availableAdvanceCredit={combinedAvailableAdvance}
           totalCartNgoOutstanding={0}
           totalNormalClientOutstanding={0}
           totalUnclassifiedOutstanding={0}
@@ -128,8 +145,8 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
         totalCartRecords={totalCartRecords}
         todayFollowupsCount={todayFollowupsCount}
         overdueFollowupsCount={overdueFollowupsCount}
-        totalCollectionReceived={totalCollectionReceived}
-        availableAdvanceCredit={availableAdvanceCredit}
+        totalCollectionReceived={combinedTotalCollection}
+        availableAdvanceCredit={combinedAvailableAdvance}
         totalCartNgoOutstanding={totalCartNgoOutstanding}
         totalNormalClientOutstanding={totalNormalClientOutstanding}
         totalUnclassifiedOutstanding={totalUnclassifiedOutstanding}

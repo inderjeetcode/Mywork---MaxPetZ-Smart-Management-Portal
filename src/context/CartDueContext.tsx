@@ -209,7 +209,11 @@ interface CartDueContextType {
       skippedCount: number;
       invalidRows?: { rowIndex: number; raw: Record<string, unknown>; error: string }[];
     }
-  ) => Promise<{ success: boolean; error?: string }>;
+  ) => Promise<{ success: boolean; batchId?: string; error?: string }>;
+  recordImportErrors: (
+    batchId: string,
+    errors: { rowIndex: number; clientId?: string; clientName?: string; raw: Record<string, unknown>; error: string }[]
+  ) => Promise<void>;
   deleteBatch: (batchId: string) => Promise<{ success: boolean; error?: string }>;
   deleteSelectedRecords: (ids: string[]) => Promise<{ success: boolean; error?: string }>;
   deleteAllCartDueData: () => Promise<{ success: boolean; error?: string }>;
@@ -2914,12 +2918,29 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setImportErrors(prev => [...persistedErrors, ...prev]);
       }
 
-      return { success: true };
+      return { success: true, batchId };
     } catch (err: unknown) {
       return {
         success: false,
         error: err instanceof Error ? err.message : 'Import failed unexpectedly',
       };
+    }
+  };
+
+  const recordImportErrors: CartDueContextType['recordImportErrors'] = async (batchId, errors) => {
+    if (!batchId || errors.length === 0) return;
+    const rows = errors.map(e => ({
+      id: crypto.randomUUID(),
+      batch_id: batchId,
+      row_index: e.rowIndex,
+      client_name: e.clientName || null,
+      client_id: e.clientId || null,
+      raw_data: e.raw,
+      error_message: e.error,
+    }));
+    const { data } = await supabase.from('cart_due_import_errors').insert(rows).select();
+    if (data && data.length > 0) {
+      setImportErrors(prev => [...(data as CartDueImportError[]), ...prev]);
     }
   };
 
@@ -3073,6 +3094,7 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addFollowupNote,
         dismissReminder,
         commitImport,
+        recordImportErrors,
         deleteBatch,
         deleteSelectedRecords,
         deleteAllCartDueData,

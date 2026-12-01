@@ -5,6 +5,7 @@ import { DuesProvider, useDues } from './context/DuesContext';
 import { TaskProvider, useTasks } from './context/TaskContext';
 import { Header } from './components/layout/Header';
 import { CartDueProvider, useCartDue } from './context/CartDueContext';
+import { GlobalAdvanceProvider } from './context/GlobalAdvanceContext';
 import { Sidebar, DuesTab, CartDueTab, TaskTab } from './components/layout/Sidebar';
 import { LoginPage } from './components/auth/LoginPage';
 import { ExecutiveKpis } from './components/dues/ExecutiveKpis';
