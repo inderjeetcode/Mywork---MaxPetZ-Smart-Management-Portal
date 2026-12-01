@@ -11,9 +11,11 @@ import {
   FileCheck,
   XCircle,
   Clock,
+  RotateCcw,
 } from 'lucide-react';
 import { ClientAdvanceTransaction } from '../../types';
 import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
+import { getAdvanceTransactionStatus } from '../../services/globalAdvanceEngine';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { GlobalAdvancePreviewModal } from './GlobalAdvancePreviewModal';
 
@@ -36,6 +38,7 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
     legacyAvailableCreditTotal,
     legacyAccountsCount,
     refreshGlobalAdvances,
+    reverseAllocation,
     resolveAdvanceReview,
     reconcileLegacyAdvances,
   } = useGlobalAdvance();
@@ -57,6 +60,9 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [reversingAllocId, setReversingAllocId] = useState<string | null>(null);
+  const [reversalReason, setReversalReason] = useState('');
+  const [reversalSubmitting, setReversalSubmitting] = useState(false);
 
   const filteredClients = useMemo(() => {
     return clientSummaries.filter(c => {
@@ -120,6 +126,26 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
         ? `Verified Client ID "${enteredId}" and auto-allocated eligible dues oldest-first.`
         : 'Advance flagged entry rejected.'
     );
+  };
+
+  const handleConfirmReverse = async (allocationId: string) => {
+    setActionErr(null);
+    setActionMsg(null);
+    setReversalSubmitting(true);
+    const res = await reverseAllocation({
+      allocationId,
+      reason: reversalReason.trim() || 'Reversed from Global Advance Ledger',
+    });
+    setReversalSubmitting(false);
+
+    if (!res.success) {
+      setActionErr(res.error || 'Failed to reverse allocation.');
+      return;
+    }
+
+    setReversingAllocId(null);
+    setReversalReason('');
+    setActionMsg('Allocation reversed atomically. Due balance and available advance credit restored.');
   };
 
   const openAllocateForClient = (normClientId: string) => {
@@ -582,61 +608,68 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
                       <th className="py-2.5 px-3 text-right">Received</th>
                       <th className="py-2.5 px-3 text-right">Allocated</th>
                       <th className="py-2.5 px-3 text-right">Available</th>
+                      <th className="py-2.5 px-3">Lifecycle</th>
                       <th className="py-2.5 px-3">Review Status</th>
                       <th className="py-2.5 px-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {transactions.map(t => (
-                      <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 px-3 font-mono text-slate-500">{formatDate(t.advance_date)}</td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {t.client_id || '—'}
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100">{t.client_name}</td>
-                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">{t.source_module}</td>
-                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">{t.reference_no || '—'}</td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
-                          {formatCurrency(t.amount_received)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {formatCurrency(t.allocated_amount)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400">
-                          {formatCurrency(t.available_amount)}
-                        </td>
-                        <td className="py-2.5 px-3 text-[11px] font-semibold">
-                          <span
-                            className={
-                              t.review_status === 'NEEDS_REVIEW'
-                                ? 'text-amber-600'
-                                : t.review_status === 'REJECTED'
-                                ? 'text-rose-600'
-                                : 'text-emerald-600'
-                            }
-                          >
-                            {t.review_status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          {t.available_amount > 0 && t.review_status !== 'NEEDS_REVIEW' && t.review_status !== 'REJECTED' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setModalState({
-                                  open: true,
-                                  mode: 'allocate',
-                                  txn: t,
-                                })
+                    {transactions.map(t => {
+                      const lifecycle = getAdvanceTransactionStatus(t, allocations);
+                      return (
+                        <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono text-slate-500">{formatDate(t.advance_date)}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                            {t.client_id || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100">{t.client_name}</td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">{t.source_module}</td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">{t.reference_no || '—'}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold">
+                            {formatCurrency(t.amount_received)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {formatCurrency(t.allocated_amount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400">
+                            {formatCurrency(t.available_amount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {lifecycle}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] font-semibold">
+                            <span
+                              className={
+                                t.review_status === 'NEEDS_REVIEW'
+                                  ? 'text-amber-600'
+                                  : t.review_status === 'REJECTED'
+                                  ? 'text-rose-600'
+                                  : 'text-emerald-600'
                               }
-                              className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
                             >
-                              Allocate
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                              {t.review_status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            {t.available_amount > 0 && t.review_status !== 'NEEDS_REVIEW' && t.review_status !== 'REJECTED' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setModalState({
+                                    open: true,
+                                    mode: 'allocate',
+                                    txn: t,
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+                              >
+                                Allocate
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -665,40 +698,122 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
                       <th className="py-2.5 px-3">Target Module</th>
                       <th className="py-2.5 px-3">Target Record Ref</th>
                       <th className="py-2.5 px-3">Record Date</th>
+                      <th className="py-2.5 px-3 text-right">Original Due</th>
+                      <th className="py-2.5 px-3 text-right">Allocated</th>
+                      <th className="py-2.5 px-3 text-right">Remaining Due</th>
+                      <th className="py-2.5 px-3">Status</th>
                       <th className="py-2.5 px-3">Notes</th>
-                      <th className="py-2.5 px-3 text-right">Allocated Amount</th>
+                      <th className="py-2.5 px-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {allocations.map(al => (
-                      <tr key={al.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 px-3 font-mono text-slate-500">{formatDate(al.allocation_date)}</td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
-                          {al.client_id}
-                        </td>
-                        <td className="py-2.5 px-3 font-semibold">
-                          <span
-                            className={
-                              al.target_module === 'INVOICE_DUES'
-                                ? 'text-blue-600 dark:text-blue-400'
-                                : 'text-indigo-600 dark:text-indigo-400'
-                            }
-                          >
-                            {al.target_module === 'INVOICE_DUES' ? 'Invoice Dues' : 'Cart Due'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300">
-                          {al.target_record_ref || al.target_record_id}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-slate-500">
-                          {al.target_record_date ? formatDate(al.target_record_date) : '—'}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-500 max-w-xs truncate">{al.notes || '—'}</td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
-                          {formatCurrency(al.allocated_amount)}
-                        </td>
-                      </tr>
-                    ))}
+                    {allocations.map(al => {
+                      const isReversed = al.status === 'REVERSED';
+                      const isReversingThis = reversingAllocId === al.id;
+                      return (
+                        <tr key={al.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono text-slate-500">{formatDate(al.allocation_date)}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-800 dark:text-slate-200">
+                            {al.client_id}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold">
+                            <span
+                              className={
+                                al.target_module === 'INVOICE_DUES'
+                                  ? 'text-blue-600 dark:text-blue-400'
+                                  : 'text-indigo-600 dark:text-indigo-400'
+                              }
+                            >
+                              {al.target_module === 'INVOICE_DUES' ? 'Invoice Dues' : 'Cart Due'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-slate-700 dark:text-slate-300">
+                            {al.target_record_ref || al.target_record_id}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-slate-500">
+                            {al.target_record_date ? formatDate(al.target_record_date) : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                            {al.original_outstanding !== null && al.original_outstanding !== undefined
+                              ? formatCurrency(al.original_outstanding)
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-600 dark:text-emerald-400">
+                            {formatCurrency(al.allocated_amount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {al.remaining_outstanding !== null && al.remaining_outstanding !== undefined
+                              ? formatCurrency(al.remaining_outstanding)
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] font-semibold">
+                            <span
+                              className={
+                                isReversed
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }
+                            >
+                              {isReversed ? 'REVERSED' : 'ACTIVE'}
+                            </span>
+                            {isReversed && al.reversal_reason && (
+                              <div className="text-[10px] font-normal text-slate-400 truncate max-w-[140px]">
+                                {al.reversal_reason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-500 max-w-xs truncate">{al.notes || '—'}</td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            {!isReversed && (
+                              isReversingThis ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    placeholder="Reason..."
+                                    value={reversalReason}
+                                    onChange={e => setReversalReason(e.target.value)}
+                                    className="px-2 py-1 text-[11px] bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded w-32"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={reversalSubmitting}
+                                    onClick={() => handleConfirmReverse(al.id)}
+                                    className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                                  >
+                                    {reversalSubmitting ? 'Reversing...' : 'Confirm'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reversalSubmitting}
+                                    onClick={() => {
+                                      setReversingAllocId(null);
+                                      setReversalReason('');
+                                    }}
+                                    className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px]"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActionErr(null);
+                                    setActionMsg(null);
+                                    setReversalReason('');
+                                    setReversingAllocId(al.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-semibold"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reverse</span>
+                                </button>
+                              )
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

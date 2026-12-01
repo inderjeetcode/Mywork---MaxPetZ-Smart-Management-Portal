@@ -1,9 +1,14 @@
 import {
   Invoice,
   CartDueRecord,
+  CartDuePayment,
   ClientAdvanceTransaction,
   ClientAdvanceAllocation,
   ClientAdvanceAuditLog,
+  AdvanceTransactionLifecycleStatus,
+  ClientFinancialOverview,
+  ClientAdvanceHistoryRow,
+  ManualTargetAllocationInput,
   GlobalAdvanceAllocationPreview,
   GlobalAdvanceCandidateRecord,
   GlobalAdvanceClientSummary,
@@ -451,6 +456,7 @@ export function buildGlobalAdvanceClientSummaries(params: {
   });
 
   params.allocations.forEach(alloc => {
+    if (alloc.status === 'REVERSED') return;
     const entry = ensureClient(alloc.client_id);
     if (!entry) return;
     const amt = round2(Number(alloc.allocated_amount) || 0);
@@ -479,6 +485,188 @@ export function buildGlobalAdvanceClientSummaries(params: {
       return b.availableAdvanceCredit - a.availableAdvanceCredit;
     }
     return b.combinedOutstanding - a.combinedOutstanding;
+  });
+}
+
+export function getAdvanceTransactionStatus(
+  txn: ClientAdvanceTransaction,
+  allAllocations: ClientAdvanceAllocation[]
+): AdvanceTransactionLifecycleStatus {
+  if (txn.review_status === 'NEEDS_REVIEW' || txn.review_status === 'REJECTED') {
+    return 'Pending Allocation';
+  }
+  const txAllocs = allAllocations.filter(a => a.advance_transaction_id === txn.id);
+  const reversedCount = txAllocs.filter(a => a.status === 'REVERSED').length;
+  const allocated = round2(Number(txn.allocated_amount) || 0);
+  const available = round2(Number(txn.available_amount) || 0);
+
+  if (allocated > 0 && available <= 0) return 'Fully Allocated';
+  if (allocated > 0 && available > 0) return 'Partially Allocated';
+  if (allocated === 0 && reversedCount > 0) return 'Reversed';
+  if (available > 0) return 'Credit Available';
+  return 'Pending Allocation';
+}
+
+/**
+ * Computes all 10 Client Profile Financial Overview metrics plus Actual Collections without double counting.
+ */
+export function computeClientFinancialOverview(params: {
+  clientId: string;
+  invoices: Invoice[];
+  cartRecords: CartDueRecord[];
+  cartPayments?: CartDuePayment[];
+  transactions: ClientAdvanceTransaction[];
+  allocations: ClientAdvanceAllocation[];
+}): ClientFinancialOverview {
+  const cleanId = preserveTrimmedClientId(params.clientId);
+  const normId = normalizeClientIdKey(cleanId);
+
+  const clientInvoices = normId
+    ? params.invoices.filter(inv => normalizeClientIdKey(inv.client_id) === normId)
+    : [];
+  const clientCarts = normId
+    ? params.cartRecords.filter(rec => normalizeClientIdKey(rec.client_id) === normId)
+    : [];
+  const clientTxns = normId
+    ? params.transactions.filter(t => normalizeClientIdKey(t.client_id) === normId)
+    : [];
+  const clientAllocs = normId
+    ? params.allocations.filter(a => normalizeClientIdKey(a.client_id) === normId)
+    : [];
+  const clientCartPayments = normId
+    ? (params.cartPayments || []).filter(p => normalizeClientIdKey(p.client_id) === normId)
+    : [];
+
+  const totalInvoiceBilled = round2(clientInvoices.reduce((s, inv) => s + (Number(inv.amount) || 0), 0));
+  const totalCartDueBilled = round2(clientCarts.reduce((s, rec) => s + (Number(rec.original_amount) || 0), 0));
+  const totalCombinedBilled = round2(totalInvoiceBilled + totalCartDueBilled);
+
+  const invoiceDuesOutstanding = round2(
+    clientInvoices.reduce((s, inv) => s + Math.max(0, Number(inv.balance) || 0), 0)
+  );
+  const cartDueOutstanding = round2(
+    clientCarts.reduce((s, rec) => s + Math.max(0, Number(rec.remaining_amount) || 0), 0)
+  );
+  const combinedOutstanding = round2(invoiceDuesOutstanding + cartDueOutstanding);
+
+  const validTxns = clientTxns.filter(t => t.review_status !== 'REJECTED');
+  const totalAdvanceReceived = round2(validTxns.reduce((s, t) => s + (Number(t.amount_received) || 0), 0));
+  const flaggedNeedsReviewAmount = round2(
+    validTxns
+      .filter(t => t.review_status === 'NEEDS_REVIEW')
+      .reduce((s, t) => s + (Number(t.available_amount) || 0), 0)
+  );
+  const availableAdvanceCredit = round2(
+    validTxns
+      .filter(t => t.review_status !== 'NEEDS_REVIEW')
+      .reduce((s, t) => s + Math.max(0, Number(t.available_amount) || 0), 0)
+  );
+
+  const activeAllocs = clientAllocs.filter(a => a.status !== 'REVERSED');
+  const totalAdvanceAllocatedToInvoiceDues = round2(
+    activeAllocs
+      .filter(a => a.target_module === 'INVOICE_DUES')
+      .reduce((s, a) => s + (Number(a.allocated_amount) || 0), 0)
+  );
+  const totalAdvanceAllocatedToCartDue = round2(
+    activeAllocs
+      .filter(a => a.target_module === 'CART_DUE')
+      .reduce((s, a) => s + (Number(a.allocated_amount) || 0), 0)
+  );
+
+  // Direct non-advance collections:
+  // 1) Invoice settled excluding active advance allocations onto that invoice
+  const invAdvanceByRecord = new Map<string, number>();
+  activeAllocs
+    .filter(a => a.target_module === 'INVOICE_DUES')
+    .forEach(a => {
+      invAdvanceByRecord.set(
+        a.target_record_id,
+        round2((invAdvanceByRecord.get(a.target_record_id) || 0) + (Number(a.allocated_amount) || 0))
+      );
+    });
+
+  const directInvoicePaid = round2(
+    clientInvoices.reduce((s, inv) => {
+      const billedNet = Math.max(0, (Number(inv.amount) || 0) - (Number(inv.return_amount) || 0));
+      const bal = Math.max(0, Number(inv.balance) || 0);
+      const advForInv = invAdvanceByRecord.get(inv.id) ?? 0;
+      const direct = Math.max(0, round2(billedNet - bal - advForInv));
+      return s + direct;
+    }, 0)
+  );
+
+  // 2) Direct Cart cash/digital payments (excluding 'Advance Credit' transfers and excluding any PAYMENT_EXCESS portion already counted inside totalAdvanceReceived)
+  const paymentExcessAlreadyInAdvance = round2(
+    validTxns
+      .filter(t => t.source_module === 'PAYMENT_EXCESS')
+      .reduce((s, t) => s + (Number(t.amount_received) || 0), 0)
+  );
+  const rawCartCash = round2(
+    clientCartPayments
+      .filter(p => p.payment_method !== 'Advance Credit')
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0)
+  );
+  const nonExcessCartCash = round2(Math.max(0, rawCartCash - paymentExcessAlreadyInAdvance));
+  const directNonAdvanceCollections = round2(directInvoicePaid + nonExcessCartCash);
+  const totalActualCollections = round2(totalAdvanceReceived + directNonAdvanceCollections);
+
+  return {
+    clientId: cleanId,
+    normalizedClientId: normId,
+    totalInvoiceBilled,
+    totalCartDueBilled,
+    totalCombinedBilled,
+    totalAdvanceReceived,
+    totalAdvanceAllocatedToInvoiceDues,
+    totalAdvanceAllocatedToCartDue,
+    availableAdvanceCredit,
+    invoiceDuesOutstanding,
+    cartDueOutstanding,
+    combinedOutstanding,
+    totalActualCollections,
+    directNonAdvanceCollections,
+    flaggedNeedsReviewAmount,
+  };
+}
+
+export function buildClientAdvanceHistoryRows(params: {
+  clientId: string;
+  transactions: ClientAdvanceTransaction[];
+  allocations: ClientAdvanceAllocation[];
+}): ClientAdvanceHistoryRow[] {
+  const normId = normalizeClientIdKey(params.clientId);
+  if (!normId) return [];
+
+  const clientTxns = params.transactions
+    .filter(t => normalizeClientIdKey(t.client_id) === normId)
+    .sort((a, b) => b.advance_date.localeCompare(a.advance_date));
+
+  return clientTxns.map(txn => {
+    const txAllocs = params.allocations
+      .filter(a => a.advance_transaction_id === txn.id)
+      .sort((a, b) => a.allocation_date.localeCompare(b.allocation_date));
+    const activeAllocs = txAllocs.filter(a => a.status !== 'REVERSED');
+    const invoiceDeducted = round2(
+      activeAllocs
+        .filter(a => a.target_module === 'INVOICE_DUES')
+        .reduce((s, a) => s + (Number(a.allocated_amount) || 0), 0)
+    );
+    const cartDeducted = round2(
+      activeAllocs
+        .filter(a => a.target_module === 'CART_DUE')
+        .reduce((s, a) => s + (Number(a.allocated_amount) || 0), 0)
+    );
+    const totalDeducted = round2(invoiceDeducted + cartDeducted);
+    return {
+      transaction: txn,
+      invoiceDeducted,
+      cartDeducted,
+      totalDeducted,
+      remainingAdvance: round2(Number(txn.available_amount) || 0),
+      status: getAdvanceTransactionStatus(txn, params.allocations),
+      allocations: txAllocs,
+    };
   });
 }
 
@@ -658,19 +846,23 @@ export function simulateAtomicReceiveAndAllocate(
           throw new Error('Simulated mid-transaction failure');
         }
 
+        let beforeDue = 0;
+        let nextBal = 0;
         if (target.module === 'INVOICE_DUES') {
           const inv = state.invoices.find(x => x.id === target.id)!;
-          const nextBal = round2(Math.max(0, Number(inv.balance) - apply));
+          beforeDue = round2(Number(inv.balance));
+          nextBal = round2(Math.max(0, beforeDue - apply));
           inv.balance = nextBal;
           inv.status = nextBal === 0 ? 'Paid' : 'Partial';
           inv.updated_at = nowIso;
         } else {
           const rec = state.cartRecords.find(x => x.id === target.id)!;
+          beforeDue = round2(Number(rec.remaining_amount));
           const nextPaid = round2(Number(rec.paid_amount) + apply);
-          const nextRem = round2(Math.max(0, Number(rec.remaining_amount) - apply));
+          nextBal = round2(Math.max(0, beforeDue - apply));
           rec.paid_amount = nextPaid;
-          rec.remaining_amount = nextRem;
-          rec.status = nextRem === 0 ? 'Paid' : 'Partial';
+          rec.remaining_amount = nextBal;
+          rec.status = nextBal === 0 ? 'Paid' : 'Partial';
           rec.updated_at = nowIso;
         }
 
@@ -682,8 +874,11 @@ export function simulateAtomicReceiveAndAllocate(
           target_record_id: target.id,
           target_record_ref: target.refNo,
           target_record_date: target.recordDate,
+          original_outstanding: beforeDue,
           allocated_amount: apply,
+          remaining_outstanding: nextBal,
           allocation_date: advanceDate,
+          status: 'ACTIVE',
           notes: params.notes || `Global auto-allocation (${target.module})`,
           created_at: nowIso,
         };
@@ -756,6 +951,7 @@ export function simulateAllocateExistingAdvance(
     transactionId: string;
     maxAmount?: number;
     notes?: string;
+    targetAllocations?: ManualTargetAllocationInput[];
     failMidAllocation?: boolean;
   }
 ): {
@@ -802,54 +998,114 @@ export function simulateAllocateExistingAdvance(
     const nowIso = new Date().toISOString();
     const today = nowIso.split('T')[0];
 
-    const ordered = getOrderedEligibleCandidates({
+    const candidates = getOrderedEligibleCandidates({
       clientId: existing.client_id,
       invoices: state.invoices,
       cartRecords: state.cartRecords,
     });
 
-    for (let i = 0; i < ordered.length; i++) {
-      if (remaining <= 0) break;
-      const target = ordered[i];
-      const apply = round2(Math.min(remaining, target.currentOutstanding));
-      if (apply <= 0) continue;
+    if (params.targetAllocations && params.targetAllocations.length > 0) {
+      for (const req of params.targetAllocations) {
+        const reqAmt = round2(Math.max(0, Number(req.amount) || 0));
+        if (reqAmt <= 0) continue;
+        const target = candidates.find(c => c.module === req.module && c.id === req.recordId);
+        if (!target) {
+          throw new Error(`Target record ${req.recordId} is not open for client ${existing.client_id}`);
+        }
+        if (reqAmt > target.currentOutstanding) {
+          throw new Error(`Requested allocation ${reqAmt} exceeds due balance ${target.currentOutstanding}`);
+        }
+        if (reqAmt > remaining) {
+          throw new Error(`Requested allocation ${reqAmt} exceeds available credit ${remaining}`);
+        }
 
-      if (params.failMidAllocation && i === 0) {
-        throw new Error('Simulated mid-allocation rollback');
+        let beforeDue = target.currentOutstanding;
+        let nextBal = round2(Math.max(0, beforeDue - reqAmt));
+        if (target.module === 'INVOICE_DUES') {
+          const inv = state.invoices.find(x => x.id === target.id)!;
+          inv.balance = nextBal;
+          inv.status = nextBal === 0 ? 'Paid' : 'Partial';
+          inv.updated_at = nowIso;
+        } else {
+          const rec = state.cartRecords.find(x => x.id === target.id)!;
+          rec.paid_amount = round2(Number(rec.paid_amount) + reqAmt);
+          rec.remaining_amount = nextBal;
+          rec.status = nextBal === 0 ? 'Paid' : 'Partial';
+          rec.updated_at = nowIso;
+        }
+
+        const alloc: ClientAdvanceAllocation = {
+          id: crypto.randomUUID(),
+          advance_transaction_id: existing.id,
+          client_id: existing.client_id,
+          target_module: target.module,
+          target_record_id: target.id,
+          target_record_ref: target.refNo,
+          target_record_date: target.recordDate,
+          original_outstanding: beforeDue,
+          allocated_amount: reqAmt,
+          remaining_outstanding: nextBal,
+          allocation_date: today,
+          status: 'ACTIVE',
+          notes: params.notes || `Manual targeted allocation (${target.module})`,
+          created_at: nowIso,
+        };
+        createdAllocs.push(alloc);
+        state.allocations.unshift(alloc);
+        allocatedNow = round2(allocatedNow + reqAmt);
+        remaining = round2(Math.max(0, remaining - reqAmt));
       }
+    } else {
+      for (let i = 0; i < candidates.length; i++) {
+        if (remaining <= 0) break;
+        const target = candidates[i];
+        const apply = round2(Math.min(remaining, target.currentOutstanding));
+        if (apply <= 0) continue;
 
-      if (target.module === 'INVOICE_DUES') {
-        const inv = state.invoices.find(x => x.id === target.id)!;
-        const nextBal = round2(Math.max(0, Number(inv.balance) - apply));
-        inv.balance = nextBal;
-        inv.status = nextBal === 0 ? 'Paid' : 'Partial';
-        inv.updated_at = nowIso;
-      } else {
-        const rec = state.cartRecords.find(x => x.id === target.id)!;
-        rec.paid_amount = round2(Number(rec.paid_amount) + apply);
-        const nextRem = round2(Math.max(0, Number(rec.remaining_amount) - apply));
-        rec.remaining_amount = nextRem;
-        rec.status = nextRem === 0 ? 'Paid' : 'Partial';
-        rec.updated_at = nowIso;
+        if (params.failMidAllocation && i === 0) {
+          throw new Error('Simulated mid-allocation rollback');
+        }
+
+        let beforeDue = 0;
+        let nextBal = 0;
+        if (target.module === 'INVOICE_DUES') {
+          const inv = state.invoices.find(x => x.id === target.id)!;
+          beforeDue = round2(Number(inv.balance));
+          nextBal = round2(Math.max(0, beforeDue - apply));
+          inv.balance = nextBal;
+          inv.status = nextBal === 0 ? 'Paid' : 'Partial';
+          inv.updated_at = nowIso;
+        } else {
+          const rec = state.cartRecords.find(x => x.id === target.id)!;
+          beforeDue = round2(Number(rec.remaining_amount));
+          rec.paid_amount = round2(Number(rec.paid_amount) + apply);
+          nextBal = round2(Math.max(0, beforeDue - apply));
+          rec.remaining_amount = nextBal;
+          rec.status = nextBal === 0 ? 'Paid' : 'Partial';
+          rec.updated_at = nowIso;
+        }
+
+        const alloc: ClientAdvanceAllocation = {
+          id: crypto.randomUUID(),
+          advance_transaction_id: existing.id,
+          client_id: existing.client_id,
+          target_module: target.module,
+          target_record_id: target.id,
+          target_record_ref: target.refNo,
+          target_record_date: target.recordDate,
+          original_outstanding: beforeDue,
+          allocated_amount: apply,
+          remaining_outstanding: nextBal,
+          allocation_date: today,
+          status: 'ACTIVE',
+          notes: params.notes || `Allocated available credit to ${target.module}`,
+          created_at: nowIso,
+        };
+        createdAllocs.push(alloc);
+        state.allocations.unshift(alloc);
+        allocatedNow = round2(allocatedNow + apply);
+        remaining = round2(Math.max(0, remaining - apply));
       }
-
-      const alloc: ClientAdvanceAllocation = {
-        id: crypto.randomUUID(),
-        advance_transaction_id: existing.id,
-        client_id: existing.client_id,
-        target_module: target.module,
-        target_record_id: target.id,
-        target_record_ref: target.refNo,
-        target_record_date: target.recordDate,
-        allocated_amount: apply,
-        allocation_date: today,
-        notes: params.notes || `Allocated available credit to ${target.module}`,
-        created_at: nowIso,
-      };
-      createdAllocs.push(alloc);
-      state.allocations.unshift(alloc);
-      allocatedNow = round2(allocatedNow + apply);
-      remaining = round2(Math.max(0, remaining - apply));
     }
 
     const txnRef = state.transactions.find(t => t.id === existing.id)!;
@@ -890,4 +1146,78 @@ export function simulateAllocateExistingAdvance(
   } finally {
     state.clientLocks.delete(normKey);
   }
+}
+
+export function simulateReverseAdvanceAllocation(
+  state: SimulatedLedgerState,
+  params: { allocationId: string; reason?: string }
+): {
+  success: boolean;
+  allocation?: ClientAdvanceAllocation;
+  transaction?: ClientAdvanceTransaction;
+  error?: string;
+} {
+  const alloc = state.allocations.find(a => a.id === params.allocationId);
+  if (!alloc) {
+    return { success: false, error: 'Allocation record not found' };
+  }
+  if (alloc.status === 'REVERSED') {
+    return { success: false, error: 'Allocation has already been reversed' };
+  }
+  const txn = state.transactions.find(t => t.id === alloc.advance_transaction_id);
+  if (!txn) {
+    return { success: false, error: 'Parent advance transaction not found' };
+  }
+
+  const nowIso = new Date().toISOString();
+  let beforeBal = 0;
+  let afterBal = 0;
+
+  if (alloc.target_module === 'INVOICE_DUES') {
+    const inv = state.invoices.find(x => x.id === alloc.target_record_id);
+    if (!inv) return { success: false, error: 'Target invoice not found' };
+    beforeBal = round2(Number(inv.balance));
+    afterBal = round2(beforeBal + alloc.allocated_amount);
+    inv.balance = afterBal;
+    inv.status = afterBal === 0 ? 'Paid' : afterBal >= Number(inv.amount) ? 'Unpaid' : 'Partial';
+    inv.updated_at = nowIso;
+  } else {
+    const rec = state.cartRecords.find(x => x.id === alloc.target_record_id);
+    if (!rec) return { success: false, error: 'Target Cart Due record not found' };
+    beforeBal = round2(Number(rec.remaining_amount));
+    afterBal = round2(beforeBal + alloc.allocated_amount);
+    const nextPaid = round2(Math.max(0, Number(rec.paid_amount) - alloc.allocated_amount));
+    rec.paid_amount = nextPaid;
+    rec.remaining_amount = afterBal;
+    rec.status = afterBal === 0 ? 'Paid' : nextPaid === 0 ? 'Unpaid' : 'Partial';
+    rec.updated_at = nowIso;
+  }
+
+  alloc.status = 'REVERSED';
+  alloc.reversed_at = nowIso;
+  alloc.reversal_reason = params.reason || 'Manual reversal';
+
+  txn.allocated_amount = round2(Math.max(0, txn.allocated_amount - alloc.allocated_amount));
+  txn.available_amount = round2(txn.amount_received - txn.allocated_amount);
+  txn.updated_at = nowIso;
+
+  state.auditLogs.unshift({
+    id: crypto.randomUUID(),
+    advance_transaction_id: txn.id,
+    client_id: alloc.client_id,
+    event_type: 'ALLOCATION_REVERSED',
+    details: {
+      allocation_id: alloc.id,
+      target_module: alloc.target_module,
+      target_record_id: alloc.target_record_id,
+      reversed_amount: alloc.allocated_amount,
+      before_record_balance: beforeBal,
+      after_record_balance: afterBal,
+      after_available_credit: txn.available_amount,
+      reason: alloc.reversal_reason,
+    },
+    created_at: nowIso,
+  });
+
+  return { success: true, allocation: alloc, transaction: txn };
 }

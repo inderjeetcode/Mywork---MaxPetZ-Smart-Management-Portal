@@ -1066,13 +1066,27 @@ CREATE TABLE IF NOT EXISTS public.client_advance_allocations (
     target_record_id UUID NOT NULL,
     target_record_ref TEXT,
     target_record_date DATE,
+    original_outstanding NUMERIC(14, 2),
     allocated_amount NUMERIC(14, 2) NOT NULL CHECK (allocated_amount > 0),
+    remaining_outstanding NUMERIC(14, 2),
     allocation_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVERSED')),
+    reversed_at TIMESTAMPTZ,
+    reversed_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+    reversal_reason TEXT,
     notes TEXT,
     idempotency_key TEXT,
     created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe additive columns if client_advance_allocations already exists
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS original_outstanding NUMERIC(14, 2);
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS remaining_outstanding NUMERIC(14, 2);
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE';
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS reversed_at TIMESTAMPTZ;
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS reversed_by UUID REFERENCES auth.users(id) ON DELETE SET NULL;
+ALTER TABLE public.client_advance_allocations ADD COLUMN IF NOT EXISTS reversal_reason TEXT;
 
 -- Table 27: Immutable Audit Trail for Global Advances
 CREATE TABLE IF NOT EXISTS public.client_advance_audit_logs (
@@ -1109,6 +1123,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_client_adv_txn_dedupe_fp
 CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_txn ON public.client_advance_allocations(advance_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_client_norm ON public.client_advance_allocations (upper(btrim(client_id)));
 CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_target ON public.client_advance_allocations(target_module, target_record_id);
+CREATE INDEX IF NOT EXISTS idx_client_adv_alloc_status ON public.client_advance_allocations(status);
 CREATE INDEX IF NOT EXISTS idx_client_adv_audit_txn ON public.client_advance_audit_logs(advance_transaction_id);
 CREATE INDEX IF NOT EXISTS idx_client_adv_audit_created ON public.client_advance_audit_logs(created_at DESC);
 
@@ -1381,8 +1396,10 @@ END;
 $$;
 
 -- ==============================================================================
--- INTERNAL HELPER: LOCKED OLDEST-FIRST GLOBAL ALLOCATION ENGINE
+-- INTERNAL HELPER: LOCKED OLDEST-FIRST OR TARGETED MANUAL ALLOCATION ENGINE
 -- ==============================================================================
+
+DROP FUNCTION IF EXISTS public._internal_allocate_client_advance(UUID, TEXT, NUMERIC, DATE, TEXT, TEXT);
 
 CREATE OR REPLACE FUNCTION public._internal_allocate_client_advance(
     p_txn_id UUID,
@@ -1390,7 +1407,8 @@ CREATE OR REPLACE FUNCTION public._internal_allocate_client_advance(
     p_budget NUMERIC,
     p_alloc_date DATE,
     p_notes TEXT DEFAULT NULL,
-    p_idempotency_prefix TEXT DEFAULT NULL
+    p_idempotency_prefix TEXT DEFAULT NULL,
+    p_target_allocations JSONB DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1404,6 +1422,13 @@ DECLARE
     v_inv_alloc NUMERIC(14, 2) := 0;
     v_cart_alloc NUMERIC(14, 2) := 0;
     v_row RECORD;
+    v_item JSONB;
+    v_req_mod TEXT;
+    v_req_id UUID;
+    v_req_amt NUMERIC(14, 2);
+    v_cur_due NUMERIC(14, 2);
+    v_rec_date DATE;
+    v_ref_no TEXT;
     v_apply NUMERIC(14, 2);
     v_next_bal NUMERIC(14, 2);
     v_alloc_rec public.client_advance_allocations%ROWTYPE;
@@ -1424,6 +1449,123 @@ BEGIN
     PERFORM 1 FROM public.invoices WHERE public.normalize_client_id(client_id) = v_norm_id AND balance > 0 FOR UPDATE;
     PERFORM 1 FROM public.cart_due_records WHERE public.normalize_client_id(client_id) = v_norm_id AND remaining_amount > 0 FOR UPDATE;
 
+    -- Mode A: Targeted manual record selection [{ module, record_id, amount }]
+    IF p_target_allocations IS NOT NULL AND jsonb_typeof(p_target_allocations) = 'array' AND jsonb_array_length(p_target_allocations) > 0 THEN
+        FOR v_item IN SELECT * FROM jsonb_array_elements(p_target_allocations)
+        LOOP
+            EXIT WHEN v_rem <= 0;
+            v_req_mod := upper(btrim(COALESCE(v_item->>'module', '')));
+            v_req_id := NULLIF(btrim(COALESCE(v_item->>'record_id', '')), '')::uuid;
+            v_req_amt := ROUND(GREATEST(0, COALESCE((v_item->>'amount')::numeric, 0))::numeric, 2);
+            CONTINUE WHEN v_req_amt <= 0 OR v_req_id IS NULL;
+
+            IF v_req_mod = 'INVOICE_DUES' THEN
+                SELECT balance::numeric(14,2), date, invoice_no
+                INTO v_cur_due, v_rec_date, v_ref_no
+                FROM public.invoices
+                WHERE id = v_req_id
+                  AND public.normalize_client_id(client_id) = v_norm_id
+                  AND balance > 0
+                FOR UPDATE;
+
+                IF NOT FOUND THEN
+                    RAISE EXCEPTION 'Target Invoice record % not found or has zero balance for client %', v_req_id, p_client_id;
+                END IF;
+
+                IF v_req_amt > v_cur_due THEN
+                    RAISE EXCEPTION 'Requested allocation (%) exceeds invoice % remaining balance (%)', v_req_amt, v_ref_no, v_cur_due;
+                END IF;
+                IF v_req_amt > v_rem THEN
+                    RAISE EXCEPTION 'Requested manual allocation (%) exceeds available advance budget (%)', v_req_amt, v_rem;
+                END IF;
+
+                v_apply := v_req_amt;
+                v_next_bal := ROUND(GREATEST(0, v_cur_due - v_apply)::numeric, 2);
+                UPDATE public.invoices
+                SET balance = v_next_bal,
+                    advance_allocated = ROUND((COALESCE(advance_allocated, 0) + v_apply)::numeric, 2),
+                    status = CASE WHEN v_next_bal = 0 THEN 'Paid' ELSE 'Partial' END,
+                    updated_at = NOW()
+                WHERE id = v_req_id;
+
+                v_inv_alloc := ROUND((v_inv_alloc + v_apply)::numeric, 2);
+                v_inv_ids := array_append(v_inv_ids, v_req_id);
+            ELSIF v_req_mod = 'CART_DUE' THEN
+                SELECT remaining_amount::numeric(14,2), record_date, COALESCE('Cart #' || sr_no, 'Cart ' || substr(id::text, 1, 8))
+                INTO v_cur_due, v_rec_date, v_ref_no
+                FROM public.cart_due_records
+                WHERE id = v_req_id
+                  AND public.normalize_client_id(client_id) = v_norm_id
+                  AND remaining_amount > 0
+                FOR UPDATE;
+
+                IF NOT FOUND THEN
+                    RAISE EXCEPTION 'Target Cart Due record % not found or has zero remaining due for client %', v_req_id, p_client_id;
+                END IF;
+
+                IF v_req_amt > v_cur_due THEN
+                    RAISE EXCEPTION 'Requested allocation (%) exceeds Cart Due % remaining balance (%)', v_req_amt, v_ref_no, v_cur_due;
+                END IF;
+                IF v_req_amt > v_rem THEN
+                    RAISE EXCEPTION 'Requested manual allocation (%) exceeds available advance budget (%)', v_req_amt, v_rem;
+                END IF;
+
+                v_apply := v_req_amt;
+                v_next_bal := ROUND(GREATEST(0, v_cur_due - v_apply)::numeric, 2);
+                UPDATE public.cart_due_records
+                SET paid_amount = ROUND((paid_amount + v_apply)::numeric, 2),
+                    remaining_amount = v_next_bal,
+                    advance_allocated = ROUND((COALESCE(advance_allocated, 0) + v_apply)::numeric, 2),
+                    status = CASE WHEN v_next_bal = 0 THEN 'Paid' ELSE 'Partial' END,
+                    updated_at = NOW()
+                WHERE id = v_req_id;
+
+                v_cart_alloc := ROUND((v_cart_alloc + v_apply)::numeric, 2);
+                v_cart_ids := array_append(v_cart_ids, v_req_id);
+            ELSE
+                RAISE EXCEPTION 'Unsupported target module in manual allocation: %', v_req_mod;
+            END IF;
+
+            INSERT INTO public.client_advance_allocations (
+                advance_transaction_id, client_id, target_module, target_record_id,
+                target_record_ref, target_record_date, original_outstanding,
+                allocated_amount, remaining_outstanding, allocation_date, status,
+                notes, idempotency_key, created_by
+            )
+            VALUES (
+                p_txn_id,
+                public.preserve_client_id(p_client_id),
+                v_req_mod,
+                v_req_id,
+                v_ref_no,
+                v_rec_date,
+                v_cur_due,
+                v_apply,
+                v_next_bal,
+                COALESCE(p_alloc_date, CURRENT_DATE),
+                'ACTIVE',
+                COALESCE(NULLIF(btrim(p_notes), ''), 'Manual targeted global advance allocation'),
+                CASE WHEN p_idempotency_prefix IS NOT NULL THEN p_idempotency_prefix || ':' || v_req_mod || ':' || v_req_id::text ELSE NULL END,
+                auth.uid()
+            )
+            RETURNING * INTO v_alloc_rec;
+
+            v_allocs := v_allocs || to_jsonb(v_alloc_rec);
+            v_total_alloc := ROUND((v_total_alloc + v_apply)::numeric, 2);
+            v_rem := ROUND(GREATEST(0, v_rem - v_apply)::numeric, 2);
+        END LOOP;
+
+        RETURN jsonb_build_object(
+            'allocated_total', v_total_alloc,
+            'invoice_allocated', v_inv_alloc,
+            'cart_allocated', v_cart_alloc,
+            'allocations', v_allocs,
+            'updated_invoice_ids', to_jsonb(v_inv_ids),
+            'updated_cart_ids', to_jsonb(v_cart_ids)
+        );
+    END IF;
+
+    -- Mode B: Automatic oldest-first across BOTH modules
     FOR v_row IN (
         SELECT 'INVOICE_DUES'::text AS module, id, date AS record_date, invoice_no AS ref_no, balance::numeric(14,2) AS current_due
         FROM public.invoices
@@ -1466,7 +1608,8 @@ BEGIN
 
         INSERT INTO public.client_advance_allocations (
             advance_transaction_id, client_id, target_module, target_record_id,
-            target_record_ref, target_record_date, allocated_amount, allocation_date,
+            target_record_ref, target_record_date, original_outstanding,
+            allocated_amount, remaining_outstanding, allocation_date, status,
             notes, idempotency_key, created_by
         )
         VALUES (
@@ -1476,8 +1619,11 @@ BEGIN
             v_row.id,
             v_row.ref_no,
             v_row.record_date,
+            v_row.current_due,
             v_apply,
+            v_next_bal,
             COALESCE(p_alloc_date, CURRENT_DATE),
+            'ACTIVE',
             COALESCE(NULLIF(btrim(p_notes), ''), 'Global oldest-first advance allocation'),
             CASE WHEN p_idempotency_prefix IS NOT NULL THEN p_idempotency_prefix || ':' || v_row.module || ':' || v_row.id::text ELSE NULL END,
             auth.uid()
@@ -1682,11 +1828,14 @@ $$;
 -- ATOMIC ALLOCATE EXISTING AVAILABLE ADVANCE CREDIT (FOR FUTURE OR REMAINING DUES)
 -- ==============================================================================
 
+DROP FUNCTION IF EXISTS public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.global_allocate_existing_advance(
     p_transaction_id UUID,
     p_max_amount NUMERIC DEFAULT NULL,
     p_idempotency_key TEXT DEFAULT NULL,
-    p_notes TEXT DEFAULT NULL
+    p_notes TEXT DEFAULT NULL,
+    p_target_allocations JSONB DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -1729,7 +1878,8 @@ BEGIN
         v_budget,
         CURRENT_DATE,
         p_notes,
-        v_idem
+        v_idem,
+        p_target_allocations
     );
 
     v_alloc_now := COALESCE((v_alloc_result->>'allocated_total')::NUMERIC(14,2), 0);
@@ -1751,7 +1901,8 @@ BEGIN
                 'allocated_now', v_alloc_now,
                 'invoice_allocated', v_alloc_result->'invoice_allocated',
                 'cart_allocated', v_alloc_result->'cart_allocated',
-                'remaining_available', v_txn.available_amount
+                'remaining_available', v_txn.available_amount,
+                'mode', CASE WHEN p_target_allocations IS NOT NULL AND jsonb_array_length(p_target_allocations) > 0 THEN 'MANUAL' ELSE 'AUTO_OLDEST_FIRST' END
             ),
             auth.uid()
         );
@@ -1761,6 +1912,140 @@ BEGIN
         'transaction', to_jsonb(v_txn),
         'allocated_total', v_alloc_now,
         'allocations', v_alloc_result->'allocations'
+    );
+END;
+$$;
+
+-- ==============================================================================
+-- ATOMIC REVERSAL OF AN ACTIVE GLOBAL ADVANCE ALLOCATION
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.global_reverse_advance_allocation(
+    p_allocation_id UUID,
+    p_reason TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_alloc public.client_advance_allocations%ROWTYPE;
+    v_txn public.client_advance_transactions%ROWTYPE;
+    v_inv public.invoices%ROWTYPE;
+    v_cart public.cart_due_records%ROWTYPE;
+    v_prev_bal NUMERIC(14, 2);
+    v_next_bal NUMERIC(14, 2);
+    v_next_paid NUMERIC(14, 2);
+    v_clean_reason TEXT := COALESCE(NULLIF(btrim(COALESCE(p_reason, '')), ''), 'Manual reversal by authorized user');
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT * INTO v_alloc
+    FROM public.client_advance_allocations
+    WHERE id = p_allocation_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Allocation record not found';
+    END IF;
+
+    IF COALESCE(v_alloc.status, 'ACTIVE') = 'REVERSED' THEN
+        RAISE EXCEPTION 'Allocation has already been reversed';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('adv_' || public.normalize_client_id(v_alloc.client_id)));
+
+    SELECT * INTO v_txn
+    FROM public.client_advance_transactions
+    WHERE id = v_alloc.advance_transaction_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Parent advance transaction not found';
+    END IF;
+
+    IF v_alloc.target_module = 'INVOICE_DUES' THEN
+        SELECT * INTO v_inv FROM public.invoices WHERE id = v_alloc.target_record_id FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Target invoice % no longer exists', v_alloc.target_record_id;
+        END IF;
+
+        v_prev_bal := COALESCE(v_inv.balance, 0)::numeric(14,2);
+        v_next_bal := ROUND((v_prev_bal + v_alloc.allocated_amount)::numeric, 2);
+
+        UPDATE public.invoices
+        SET balance = v_next_bal,
+            advance_allocated = ROUND(GREATEST(0, COALESCE(advance_allocated, 0) - v_alloc.allocated_amount)::numeric, 2),
+            status = CASE
+                WHEN v_next_bal = 0 THEN 'Paid'
+                WHEN v_next_bal >= COALESCE(amount, v_next_bal) THEN 'Unpaid'
+                ELSE 'Partial'
+            END,
+            updated_at = NOW()
+        WHERE id = v_inv.id;
+    ELSE
+        SELECT * INTO v_cart FROM public.cart_due_records WHERE id = v_alloc.target_record_id FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Target Cart Due record % no longer exists', v_alloc.target_record_id;
+        END IF;
+
+        v_prev_bal := COALESCE(v_cart.remaining_amount, 0)::numeric(14,2);
+        v_next_bal := ROUND((v_prev_bal + v_alloc.allocated_amount)::numeric, 2);
+        v_next_paid := ROUND(GREATEST(0, COALESCE(v_cart.paid_amount, 0) - v_alloc.allocated_amount)::numeric, 2);
+
+        UPDATE public.cart_due_records
+        SET paid_amount = v_next_paid,
+            remaining_amount = v_next_bal,
+            advance_allocated = ROUND(GREATEST(0, COALESCE(advance_allocated, 0) - v_alloc.allocated_amount)::numeric, 2),
+            status = CASE
+                WHEN v_next_bal = 0 THEN 'Paid'
+                WHEN v_next_paid = 0 THEN 'Unpaid'
+                ELSE 'Partial'
+            END,
+            updated_at = NOW()
+        WHERE id = v_cart.id;
+    END IF;
+
+    UPDATE public.client_advance_allocations
+    SET status = 'REVERSED',
+        reversed_at = NOW(),
+        reversed_by = auth.uid(),
+        reversal_reason = v_clean_reason
+    WHERE id = v_alloc.id
+    RETURNING * INTO v_alloc;
+
+    UPDATE public.client_advance_transactions
+    SET allocated_amount = ROUND(GREATEST(0, allocated_amount - v_alloc.allocated_amount)::numeric, 2),
+        available_amount = ROUND((amount_received - GREATEST(0, allocated_amount - v_alloc.allocated_amount))::numeric, 2),
+        updated_at = NOW()
+    WHERE id = v_txn.id
+    RETURNING * INTO v_txn;
+
+    INSERT INTO public.client_advance_audit_logs (advance_transaction_id, client_id, event_type, details, actor_id)
+    VALUES (
+        v_txn.id,
+        v_alloc.client_id,
+        'ALLOCATION_REVERSED',
+        jsonb_build_object(
+            'allocation_id', v_alloc.id,
+            'target_module', v_alloc.target_module,
+            'target_record_id', v_alloc.target_record_id,
+            'target_record_ref', v_alloc.target_record_ref,
+            'reversed_amount', v_alloc.allocated_amount,
+            'before_record_balance', v_prev_bal,
+            'after_record_balance', v_next_bal,
+            'after_available_credit', v_txn.available_amount,
+            'reason', v_clean_reason
+        ),
+        auth.uid()
+    );
+
+    RETURN jsonb_build_object(
+        'allocation', to_jsonb(v_alloc),
+        'transaction', to_jsonb(v_txn)
     );
 END;
 $$;
@@ -2075,9 +2360,10 @@ $$;
 -- Restrict PUBLIC execute and grant only to authenticated users
 REVOKE ALL ON FUNCTION public.detect_client_id_ambiguity(TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.global_preview_client_advance(TEXT, NUMERIC, TEXT) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public._internal_allocate_client_advance(UUID, TEXT, NUMERIC, DATE, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public._internal_allocate_client_advance(UUID, TEXT, NUMERIC, DATE, TEXT, TEXT, JSONB) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.global_receive_and_allocate_advance(TEXT, TEXT, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.global_reverse_advance_allocation(UUID, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.global_resolve_advance_review(UUID, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.reconcile_legacy_advances_to_central_ledger() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
@@ -2085,7 +2371,8 @@ REVOKE ALL ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT,
 GRANT EXECUTE ON FUNCTION public.detect_client_id_ambiguity(TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.global_preview_client_advance(TEXT, NUMERIC, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.global_receive_and_allocate_advance(TEXT, TEXT, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID, TEXT, TEXT, BOOLEAN) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_allocate_existing_advance(UUID, NUMERIC, TEXT, TEXT, JSONB) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.global_reverse_advance_allocation(UUID, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.global_resolve_advance_review(UUID, TEXT, TEXT, BOOLEAN) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.reconcile_legacy_advances_to_central_ledger() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.cart_due_record_payment(UUID, NUMERIC, TEXT, TEXT, TEXT, TEXT) TO authenticated;

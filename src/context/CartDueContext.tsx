@@ -2208,54 +2208,29 @@ export const CartDueProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (isExcess && excessAmount > 0) {
       const cleanClientId = target.client_id.trim();
-      const { data: existingAdv } = await supabase
-        .from('cart_due_advance_credits')
-        .select('*')
-        .eq('client_id', cleanClientId)
-        .maybeSingle();
+      const { error: globalAdvErr } = await supabase.rpc('global_receive_and_allocate_advance', {
+        p_client_id: cleanClientId,
+        p_client_name: target.client_name,
+        p_amount: excessAmount,
+        p_advance_date: new Date().toISOString().split('T')[0],
+        p_payment_mode: params.paymentMethod || 'UPI',
+        p_reference_no: params.referenceNo || null,
+        p_notes: params.notes || 'Excess payment transferred to Global Client Advance Ledger',
+        p_source_module: 'PAYMENT_EXCESS',
+        p_source_batch_id: null,
+        p_source_record_id: target.id,
+        p_idempotency_key: `${idempotencyKey}:excess`,
+        p_auto_allocate: true,
+      });
 
-      if (existingAdv) {
-        const { data: advUpd, error: advErr } = await supabase
-          .from('cart_due_advance_credits')
-          .update({
-            total_credit: round2(Number(existingAdv.total_credit) + excessAmount),
-            available_credit: round2(Number(existingAdv.available_credit) + excessAmount),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', existingAdv.id)
-          .select()
-          .single();
-
-        if (advErr) {
-          return { success: false, error: advErr.message };
-        }
-        if (advUpd) {
-          setAdvanceCredits(prev =>
-            prev.map(a => (a.id === advUpd.id ? (advUpd as CartDueAdvanceCredit) : a))
-          );
-        }
-      } else {
-        const { data: advIns, error: advErr } = await supabase
-          .from('cart_due_advance_credits')
-          .insert([
-            {
-              id: crypto.randomUUID(),
-              client_id: cleanClientId,
-              client_name: target.client_name,
-              total_credit: excessAmount,
-              used_credit: 0,
-              available_credit: excessAmount,
-            },
-          ])
-          .select()
-          .single();
-
-        if (advErr) {
-          return { success: false, error: advErr.message };
-        }
-        if (advIns) {
-          setAdvanceCredits(prev => [advIns as CartDueAdvanceCredit, ...prev]);
-        }
+      if (globalAdvErr) {
+        await fetchData();
+        return {
+          success: false,
+          error: isRpcMissingError(globalAdvErr)
+            ? 'Excess payment was recorded on the due, but Global Client Advance RPCs are not installed yet. Run the SQL migration in Settings & SQL.'
+            : globalAdvErr.message,
+        };
       }
     }
 

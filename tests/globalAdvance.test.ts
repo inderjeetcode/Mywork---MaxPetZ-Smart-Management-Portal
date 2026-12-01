@@ -19,7 +19,12 @@ import {
   validateImportRows,
   ColumnMapping,
 } from '../src/services/importService';
-import { normalizeCartDueRow } from '../src/services/cartDueImportService';
+import {
+  normalizeCartDueRow,
+  CART_DUE_TEMPLATE_COLUMNS,
+  buildCartDueTemplateWorkbook,
+  parseCartDueArrayBuffer,
+} from '../src/services/cartDueImportService';
 
 function makeInvoice(overrides: Partial<Invoice> & { id: string; date: string; balance: number }): Invoice {
   const amount = overrides.amount ?? overrides.balance;
@@ -546,4 +551,213 @@ test('Scenario 12: Invoice Dues & Cart Due Excel parsing supports 4 optional adv
   assert.equal(cartLegacy.error, undefined);
   assert.equal(cartLegacy.record?.original_amount, 6200);
   assert.equal(cartLegacy.stagedAdvance, null);
+});
+
+// Scenario 13: Cart Due Excel Template has ONLY the exact 9 columns in exact order & TEXT Clientid
+test('Scenario 13: Cart Due Excel template contains ONLY the exact 9 columns in specified order with TEXT Clientid', () => {
+  const wb = buildCartDueTemplateWorkbook();
+  const buffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const readBackWb = XLSX.read(buffer, { type: 'array' });
+  const ws = readBackWb.Sheets[readBackWb.SheetNames[0]];
+  const rowsAoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+
+  assert.equal(rowsAoa.length > 1, true);
+  assert.deepEqual(rowsAoa[0], [
+    'Date',
+    'Clientid',
+    'Client',
+    'User',
+    'Invoice Amount',
+    'Advance Amount',
+    'Advance Date',
+    'Advance Reference',
+    'Advance Notes',
+  ]);
+  assert.equal((rowsAoa[0] as unknown[]).length, 9);
+  assert.deepEqual([...CART_DUE_TEMPLATE_COLUMNS], rowsAoa[0]);
+
+  // Verify leading zeros & TEXT cell format on Clientid (Column B, index 1)
+  const firstClientIdCell = ws[XLSX.utils.encode_cell({ r: 1, c: 1 })];
+  assert.equal(firstClientIdCell.t, 's');
+  assert.equal(firstClientIdCell.v, '001082');
+
+  // Ensure forbidden columns are strictly absent
+  const headerSet = new Set(rowsAoa[0] as string[]);
+  for (const excluded of ['Sr.No', 'Provider', 'Extension', 'Clinic']) {
+    assert.equal(headerSet.has(excluded), false);
+  }
+
+  // Round-trip verify: importing the generated template directly succeeds cleanly
+  const roundTrip = parseCartDueArrayBuffer(buffer, 'cart_due_auto_format.xlsx', buffer.byteLength);
+  assert.deepEqual(roundTrip.detectedColumns, [...CART_DUE_TEMPLATE_COLUMNS]);
+  assert.equal(roundTrip.invalidRows.length, 0);
+  assert.equal(roundTrip.validRows.length, 3);
+  assert.equal(roundTrip.stagedAdvances.length, 1);
+  assert.equal(roundTrip.validRows[0].client_id, '001082');
+});
+
+// Scenario 14: End-to-end 9-column .xlsx Cart Due import parsing, validation, and cross-module Global Advance allocation
+test('Scenario 14: Importing a 9-column Cart Due .xlsx file parses all fields, validates bad dates/amounts, and allocates advance globally', () => {
+  const rows = [
+    {
+      Date: '2026-10-14',
+      Clientid: '001082',
+      Client: 'Aarav Mehta',
+      User: 'Dr. Rohan Sharma',
+      'Invoice Amount': 7000,
+      'Advance Amount': 10000,
+      'Advance Date': '2026-10-15',
+      'Advance Reference': 'CART-9COL-100',
+      'Advance Notes': 'Combined advance from Cart sheet',
+    },
+    {
+      Date: '2026-10-16',
+      Clientid: '001095',
+      Client: 'Sunita Krishnan',
+      User: 'Dr. Vikram Singh',
+      'Invoice Amount': 12500,
+      'Advance Amount': '',
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
+    },
+    {
+      Date: 'not-a-valid-date',
+      Clientid: '001100',
+      Client: 'Bad Date Client',
+      User: 'Dr. Ananya Roy',
+      'Invoice Amount': 5000,
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
+    },
+    {
+      Date: '2026-10-18',
+      Clientid: '001101',
+      Client: 'Bad Amount Client',
+      User: 'Dr. Ananya Roy',
+      'Invoice Amount': 'ABC',
+      'Advance Amount': 0,
+      'Advance Date': '',
+      'Advance Reference': '',
+      'Advance Notes': '',
+    },
+  ];
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(rows, { header: [...CART_DUE_TEMPLATE_COLUMNS] });
+  XLSX.utils.book_append_sheet(wb, ws, 'Cart Due Template');
+  const xlsxBuffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+  const parsed = parseCartDueArrayBuffer(xlsxBuffer, 'cart_due_auto_format.xlsx', xlsxBuffer.byteLength);
+  assert.deepEqual(parsed.detectedColumns, [...CART_DUE_TEMPLATE_COLUMNS]);
+  assert.equal(parsed.validRows.length, 2);
+  assert.equal(parsed.invalidRows.length, 2);
+  assert.equal(parsed.stagedAdvances.length, 1);
+
+  // Verify exact field mapping for valid 9-column rows
+  assert.equal(parsed.validRows[0].client_id, '001082');
+  assert.equal(parsed.validRows[0].client_name, 'Aarav Mehta');
+  assert.equal(parsed.validRows[0].provider_name, 'Dr. Rohan Sharma');
+  assert.equal(parsed.validRows[0].record_date, '2026-10-14');
+  assert.equal(parsed.validRows[0].original_amount, 7000);
+  assert.equal(parsed.validRows[1].original_amount, 12500);
+
+  // Verify invalid Date and invalid Invoice Amount rejected cleanly
+  assert.match(parsed.invalidRows[0].error, /Invalid or missing Date/);
+  assert.match(parsed.invalidRows[1].error, /Invalid Invoice Amount/);
+
+  // Feed imported Cart Due record + existing Invoice Due into Global Advance Engine
+  const existingInvoice = makeInvoice({
+    id: 'inv-old-001082',
+    date: '2026-10-01',
+    balance: 8000,
+    client_id: '001082',
+    client_name: 'Aarav Mehta',
+  });
+  const importedCartRecord: CartDueRecord = {
+    ...parsed.validRows[0],
+    id: 'cart-new-001082',
+  };
+  const state = makeEmptyState([existingInvoice], [importedCartRecord]);
+  const staged = parsed.stagedAdvances[0];
+
+  const preview = computeGlobalAdvancePreview({
+    clientId: staged.clientId,
+    clientName: staged.clientName,
+    advanceAmount: staged.advanceAmount,
+    advanceDate: staged.advanceDate,
+    referenceNo: staged.referenceNo,
+    idempotencyKey: staged.idempotencyKey,
+    invoices: state.invoices,
+    cartRecords: state.cartRecords,
+    existingTransactions: state.transactions,
+  });
+
+  assert.equal(preview.combinedOutstanding, 15000);
+  assert.equal(preview.proposedInvoiceAllocation, 8000);
+  assert.equal(preview.proposedCartDueAllocation, 2000);
+  assert.equal(preview.remainingCartDueOutstanding, 5000);
+
+  const allocRes = simulateAtomicReceiveAndAllocate(state, {
+    clientId: staged.clientId,
+    clientName: staged.clientName,
+    amount: staged.advanceAmount,
+    advanceDate: staged.advanceDate,
+    paymentMode: staged.paymentMode,
+    referenceNo: staged.referenceNo,
+    notes: staged.notes,
+    sourceModule: 'CART_DUE',
+    idempotencyKey: staged.idempotencyKey,
+    autoAllocate: true,
+  });
+  assert.equal(allocRes.success, true);
+  assert.equal(state.invoices[0].balance, 0);
+  assert.equal(state.cartRecords[0].remaining_amount, 5000);
+
+  // Re-importing same advance must be blocked cleanly (never allocated twice)
+  const dupRes = simulateAtomicReceiveAndAllocate(state, {
+    clientId: staged.clientId,
+    clientName: staged.clientName,
+    amount: staged.advanceAmount,
+    advanceDate: staged.advanceDate,
+    paymentMode: staged.paymentMode,
+    referenceNo: staged.referenceNo,
+    notes: staged.notes,
+    sourceModule: 'CART_DUE',
+    idempotencyKey: staged.idempotencyKey,
+    autoAllocate: true,
+  });
+  assert.equal(dupRes.duplicate, true);
+  assert.equal(state.cartRecords[0].remaining_amount, 5000);
+});
+
+// Scenario 15: CSV 9-column import preserves Clientid leading zeros & rejects invalid sheet headers
+test('Scenario 15: CSV 9-column Cart Due upload preserves leading zeros on Clientid and validates required headers', () => {
+  const csv = [
+    'Date,Clientid,Client,User,Invoice Amount,Advance Amount,Advance Date,Advance Reference,Advance Notes',
+    '2026-10-14,001082,Aarav Mehta,Dr. Rohan Sharma,7000,2500,2026-10-14,CSV-UTR-1,CSV deposit',
+    '2026-10-15,000045,Meera Krishnan,Dr. Priya Nair,4000,,,,,',
+  ].join('\n');
+  const csvBuf = new TextEncoder().encode(csv).buffer;
+
+  const parsedCsv = parseCartDueArrayBuffer(csvBuf, 'cart_due_upload.csv', csvBuf.byteLength);
+  assert.deepEqual(parsedCsv.detectedColumns, [...CART_DUE_TEMPLATE_COLUMNS]);
+  assert.equal(parsedCsv.invalidRows.length, 0);
+  assert.equal(parsedCsv.validRows.length, 2);
+  assert.equal(parsedCsv.validRows[0].client_id, '001082');
+  assert.equal(parsedCsv.validRows[1].client_id, '000045');
+  assert.equal(parsedCsv.stagedAdvances.length, 1);
+  assert.equal(parsedCsv.stagedAdvances[0].clientId, '001082');
+  assert.equal(parsedCsv.stagedAdvances[0].advanceAmount, 2500);
+
+  // Sheet with missing required columns fails cleanly at header validation
+  const badCsv = 'WrongColA,WrongColB\nval1,val2\n';
+  const badBuf = new TextEncoder().encode(badCsv).buffer;
+  const parsedBad = parseCartDueArrayBuffer(badBuf, 'bad.csv', badBuf.byteLength);
+  assert.equal(parsedBad.validRows.length, 0);
+  assert.equal(parsedBad.invalidRows.length, 1);
+  assert.match(parsedBad.invalidRows[0].error, /Missing required header column/);
 });

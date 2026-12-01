@@ -6,10 +6,12 @@ import {
   X,
   Wallet,
 } from 'lucide-react';
+import { ClientAdvanceTransaction } from '../../types';
 import { useDues } from '../../context/DuesContext';
 import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { normalizeClientIdKey } from '../../services/globalAdvanceEngine';
 import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
+import { ClientGlobalFinancialProfile } from '../shared/ClientGlobalFinancialProfile';
 import { formatINR, formatCurrency, exportToCSV } from '../../utils/formatters';
 
 interface ClientRecord {
@@ -29,7 +31,13 @@ export const ClientManagementView: React.FC = () => {
   const { clientSummaries: globalClientSummaries } = useGlobalAdvance();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
-  const [advanceModalClient, setAdvanceModalClient] = useState<{ id: string; name: string } | null>(null);
+  const [modalTab, setModalTab] = useState<'bills' | 'financial'>('bills');
+  const [advanceModalState, setAdvanceModalState] = useState<{
+    mode: 'receive' | 'allocate';
+    id: string;
+    name: string;
+    existingTransaction?: ClientAdvanceTransaction;
+  } | null>(null);
 
   const globalSummaryByNormId = useMemo(() => {
     const map = new Map<string, (typeof globalClientSummaries)[0]>();
@@ -98,6 +106,11 @@ export const ClientManagementView: React.FC = () => {
 
   const selectedClient = clientsList.find(c => c.key === selectedClientKey);
 
+  const openClientModal = (clientKey: string, initialTab: 'bills' | 'financial' = 'bills') => {
+    setModalTab(initialTab);
+    setSelectedClientKey(clientKey);
+  };
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -161,7 +174,7 @@ export const ClientManagementView: React.FC = () => {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
               {filteredClients.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-8 text-center text-slate-400">
+                  <td colSpan={9} className="py-8 text-center text-slate-400">
                     No clients found matching query.
                   </td>
                 </tr>
@@ -173,7 +186,7 @@ export const ClientManagementView: React.FC = () => {
                   return (
                     <tr
                       key={c.key}
-                      onClick={() => setSelectedClientKey(c.key)}
+                      onClick={() => openClientModal(c.key, 'financial')}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
                     >
                       <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-blue-400">
@@ -219,15 +232,28 @@ export const ClientManagementView: React.FC = () => {
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setSelectedClientKey(c.key)}
+                            onClick={() => openClientModal(c.key, 'bills')}
                             className="text-blue-600 hover:underline text-[11px] font-semibold"
                           >
                             Bills
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => openClientModal(c.key, 'financial')}
+                            className="text-slate-700 dark:text-slate-200 hover:underline text-[11px] font-semibold"
+                          >
+                            History
+                          </button>
                           {c.client_id && (
                             <button
                               type="button"
-                              onClick={() => setAdvanceModalClient({ id: c.client_id!, name: c.client_name })}
+                              onClick={() =>
+                                setAdvanceModalState({
+                                  mode: 'receive',
+                                  id: c.client_id!,
+                                  name: c.client_name,
+                                })
+                              }
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold"
                             >
                               <Wallet className="w-3 h-3" />
@@ -245,63 +271,120 @@ export const ClientManagementView: React.FC = () => {
         </div>
       </div>
 
-      {/* Client Bills Modal */}
+      {/* Client Profile & Bills Modal */}
       {selectedClient && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-3xl max-h-[85vh] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col shadow-xl overflow-hidden text-xs">
+          <div className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col shadow-xl overflow-hidden text-xs">
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/50">
               <div>
                 <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
                   {selectedClient.client_name}
                 </h3>
-                <div className="text-[11px] text-slate-500 flex items-center gap-3 mt-0.5">
+                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
                   <span>Client ID: <strong className="font-mono">{selectedClient.client_id || 'None'}</strong></span>
-                  <span>·</span>
+                  <span aria-hidden="true">·</span>
                   <span>Total Invoices: <strong className="font-mono">{selectedClientBills.length}</strong></span>
-                  <span>·</span>
-                  <span>Outstanding: <strong className="font-mono text-red-600">{formatINR(selectedClient.total_outstanding)}</strong></span>
+                  <span aria-hidden="true">·</span>
+                  <span>Invoice Outstanding: <strong className="font-mono text-red-600">{formatINR(selectedClient.total_outstanding)}</strong></span>
                 </div>
               </div>
-              <button onClick={() => setSelectedClientKey(null)}>
-                <X className="w-4 h-4 text-slate-400" />
+              <button
+                type="button"
+                onClick={() => setSelectedClientKey(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto flex-1">
-              <table className="w-full text-left">
-                <thead className="bg-slate-50 dark:bg-slate-800 text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-700">
-                  <tr>
-                    <th className="py-2 px-2.5">Date</th>
-                    <th className="py-2 px-2.5">Invoice No</th>
-                    <th className="py-2 px-2.5">Clinic</th>
-                    <th className="py-2 px-2.5">Staff</th>
-                    <th className="py-2 px-2.5 text-right">Billed Amt</th>
-                    <th className="py-2 px-2.5 text-right">Balance Due</th>
-                    <th className="py-2 px-2.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {selectedClientBills.map(inv => (
-                    <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-2 px-2.5 font-mono text-slate-500 whitespace-nowrap">{inv.date}</td>
-                      <td className="py-2 px-2.5 font-mono font-bold text-blue-600 dark:text-blue-400">{inv.invoice_no}</td>
-                      <td className="py-2 px-2.5 text-slate-600 dark:text-slate-400">{inv.clinic_name}</td>
-                      <td className="py-2 px-2.5 text-slate-500">{inv.user_name}</td>
-                      <td className="py-2 px-2.5 text-right font-mono text-slate-500">{formatINR(inv.amount)}</td>
-                      <td className="py-2 px-2.5 text-right font-mono font-bold text-red-600 dark:text-red-400">{formatINR(inv.balance)}</td>
-                      <td className="py-2 px-2.5">
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600">
-                          {inv.status}
-                        </span>
-                      </td>
+            {/* Modal Tab Bar */}
+            <div className="px-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 bg-white dark:bg-slate-900 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setModalTab('bills')}
+                className={`px-3 py-2.5 border-b-2 transition-colors whitespace-nowrap ${
+                  modalTab === 'bills'
+                    ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Invoices &amp; Bills ({selectedClientBills.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('financial')}
+                className={`px-3 py-2.5 border-b-2 transition-colors whitespace-nowrap ${
+                  modalTab === 'financial'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Financial Overview &amp; Advance History
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1">
+              {modalTab === 'bills' ? (
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-700">
+                    <tr>
+                      <th className="py-2 px-2.5">Date</th>
+                      <th className="py-2 px-2.5">Invoice No</th>
+                      <th className="py-2 px-2.5">Clinic</th>
+                      <th className="py-2 px-2.5">Staff</th>
+                      <th className="py-2 px-2.5 text-right">Billed Amt</th>
+                      <th className="py-2 px-2.5 text-right">Balance Due</th>
+                      <th className="py-2 px-2.5">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {selectedClientBills.map(inv => (
+                      <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-2 px-2.5 font-mono text-slate-500 whitespace-nowrap">{inv.date}</td>
+                        <td className="py-2 px-2.5 font-mono font-bold text-blue-600 dark:text-blue-400">{inv.invoice_no}</td>
+                        <td className="py-2 px-2.5 text-slate-600 dark:text-slate-400">{inv.clinic_name}</td>
+                        <td className="py-2 px-2.5 text-slate-500">{inv.user_name}</td>
+                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-500">{formatINR(inv.amount)}</td>
+                        <td className="py-2 px-2.5 text-right font-mono tabular-nums font-bold text-red-600 dark:text-red-400">{formatINR(inv.balance)}</td>
+                        <td className="py-2 px-2.5 font-semibold text-slate-600 dark:text-slate-300">
+                          {inv.status}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <ClientGlobalFinancialProfile
+                  clientId={selectedClient.client_id || ''}
+                  clientName={selectedClient.client_name}
+                  onRequestReceiveAdvance={
+                    selectedClient.client_id
+                      ? () =>
+                          setAdvanceModalState({
+                            mode: 'receive',
+                            id: selectedClient.client_id!,
+                            name: selectedClient.client_name,
+                          })
+                      : undefined
+                  }
+                  onRequestAllocateAdvance={
+                    selectedClient.client_id
+                      ? txn =>
+                          setAdvanceModalState({
+                            mode: 'allocate',
+                            id: selectedClient.client_id!,
+                            name: selectedClient.client_name,
+                            existingTransaction: txn,
+                          })
+                      : undefined
+                  }
+                />
+              )}
             </div>
 
             <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex justify-end bg-slate-50 dark:bg-slate-800/40">
               <button
+                type="button"
                 onClick={() => setSelectedClientKey(null)}
                 className="px-4 py-1.5 text-xs font-semibold bg-slate-800 text-white rounded-lg"
               >
@@ -311,14 +394,17 @@ export const ClientManagementView: React.FC = () => {
           </div>
         </div>
       )}
-      {advanceModalClient && (
+
+      {advanceModalState && (
         <GlobalAdvancePreviewModal
-          mode="receive"
-          initialClientId={advanceModalClient.id}
-          initialClientName={advanceModalClient.name}
-          onClose={() => setAdvanceModalClient(null)}
+          mode={advanceModalState.mode}
+          initialClientId={advanceModalState.id}
+          initialClientName={advanceModalState.name}
+          existingTransaction={advanceModalState.existingTransaction}
+          onClose={() => setAdvanceModalState(null)}
         />
       )}
     </div>
   );
 };
+

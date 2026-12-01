@@ -123,20 +123,23 @@ const DEFAULT_NGOS: NGO[] = [
   },
 ];
 
-  // Fetch initial records from Supabase with safe local storage fallback
+  // Fetch initial records from Supabase with demo-only local storage fallback
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
+      const { data: sess } = await supabase.auth.getSession();
+      const isAuthenticated = Boolean(sess.session?.user);
+
       // 1. Fetch NGOs
       const { data: dbNgos, error: ngoErr } = await supabase
         .from('ngo_master')
         .select('*')
         .order('ngo_name', { ascending: true });
 
-      if (!ngoErr && dbNgos && dbNgos.length > 0) {
+      if (!ngoErr && dbNgos && (dbNgos.length > 0 || isAuthenticated)) {
         setNgos(dbNgos);
         localStorage.setItem(LOCAL_NGOS_KEY, JSON.stringify(dbNgos));
-      } else {
+      } else if (!isAuthenticated) {
         const savedNgos = localStorage.getItem(LOCAL_NGOS_KEY);
         if (savedNgos) {
           try {
@@ -150,23 +153,23 @@ const DEFAULT_NGOS: NGO[] = [
         }
       }
 
-      // 2. Fetch Invoices
+      // 2. Fetch Invoices & Batches
       const { data: dbInvoices, error: invErr } = await supabase
         .from('invoices')
         .select('*')
         .order('date', { ascending: false });
 
-      const { data: dbBatches } = await supabase
+      const { data: dbBatches, error: batchErr } = await supabase
         .from('import_batches')
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!invErr && dbInvoices && dbInvoices.length > 0) {
+      if (!invErr && dbInvoices && (dbInvoices.length > 0 || isAuthenticated)) {
         setInvoices(dbInvoices);
-        if (dbBatches) setImportBatches(dbBatches);
+        if (!batchErr && dbBatches) setImportBatches(dbBatches);
         localStorage.setItem(LOCAL_INVOICES_KEY, JSON.stringify(dbInvoices));
-        if (dbBatches) localStorage.setItem(LOCAL_BATCHES_KEY, JSON.stringify(dbBatches));
-      } else {
+        if (!batchErr && dbBatches) localStorage.setItem(LOCAL_BATCHES_KEY, JSON.stringify(dbBatches));
+      } else if (!isAuthenticated) {
         const savedInvoices = localStorage.getItem(LOCAL_INVOICES_KEY);
         const savedBatches = localStorage.getItem(LOCAL_BATCHES_KEY);
         if (savedInvoices) {
@@ -191,17 +194,20 @@ const DEFAULT_NGOS: NGO[] = [
         }
       }
     } catch {
-      const savedInvoices = localStorage.getItem(LOCAL_INVOICES_KEY);
-      if (savedInvoices) {
-        try {
-          setInvoices(JSON.parse(savedInvoices));
-        } catch {
+      const { data: sess } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      if (!sess.session?.user) {
+        const savedInvoices = localStorage.getItem(LOCAL_INVOICES_KEY);
+        if (savedInvoices) {
+          try {
+            setInvoices(JSON.parse(savedInvoices));
+          } catch {
+            const seed = SAMPLE_OCTOBER_DUES.map(i => ({ ...i, id: crypto.randomUUID() }));
+            setInvoices(seed);
+          }
+        } else {
           const seed = SAMPLE_OCTOBER_DUES.map(i => ({ ...i, id: crypto.randomUUID() }));
           setInvoices(seed);
         }
-      } else {
-        const seed = SAMPLE_OCTOBER_DUES.map(i => ({ ...i, id: crypto.randomUUID() }));
-        setInvoices(seed);
       }
     } finally {
       setLoading(false);
@@ -880,16 +886,44 @@ const DEFAULT_NGOS: NGO[] = [
         created_at: new Date().toISOString(),
       };
 
-      try {
-        await supabase.from('import_batches').insert([newBatch]);
+      const { data: sess } = await supabase.auth.getSession();
+      const isAuthenticated = Boolean(sess.session?.user);
+
+      if (isAuthenticated) {
+        const { error: batchErr } = await supabase.from('import_batches').insert([newBatch]);
+        if (batchErr) {
+          return {
+            success: false,
+            error: `Failed to create import batch in Supabase: ${batchErr.message}`,
+          };
+        }
+
         if (preparedInserts.length > 0) {
-          await supabase.from('invoices').insert(preparedInserts);
+          const chunkSize = 500;
+          for (let i = 0; i < preparedInserts.length; i += chunkSize) {
+            const chunk = preparedInserts.slice(i, i + chunkSize);
+            const { error: insErr } = await supabase.from('invoices').insert(chunk);
+            if (insErr) {
+              return {
+                success: false,
+                error: `Failed to save imported invoices to Supabase: ${insErr.message}`,
+              };
+            }
+          }
         }
+
         for (const item of invoicesToUpdate) {
-          await supabase.from('invoices').update(item.data).eq('id', item.id);
+          const { error: updErr } = await supabase
+            .from('invoices')
+            .update({ ...item.data, updated_at: new Date().toISOString() })
+            .eq('id', item.id);
+          if (updErr) {
+            return {
+              success: false,
+              error: `Failed to update duplicate invoice in Supabase: ${updErr.message}`,
+            };
+          }
         }
-      } catch (err) {
-        console.warn('Supabase write fallback to local storage:', err);
       }
 
       setInvoices(prev => {

@@ -208,6 +208,7 @@ export const DataManagementView: React.FC = () => {
       skippedCount,
     });
 
+    let advanceErrors: string[] = [];
     if (res.success && advancesToProcess.length > 0) {
       let processed = 0;
       let dupBlocked = 0;
@@ -228,23 +229,34 @@ export const DataManagementView: React.FC = () => {
         if (advRes.duplicate) dupBlocked += 1;
         else if (advRes.reviewRequired) flagged += 1;
         else if (advRes.success) processed += 1;
+        else advanceErrors.push(`Client ${adv.clientId || adv.clientName}: ${advRes.error || 'Global advance failed'}`);
       }
       setImportAdvanceNotice(
-        `Global Advances processed: ${processed} allocated/credited, ${flagged} flagged for manual review, ${dupBlocked} duplicate(s) blocked.`
+        `Global Advances: ${processed} allocated/credited, ${flagged} flagged for manual review, ${dupBlocked} duplicate(s) blocked${
+          advanceErrors.length > 0 ? `, ${advanceErrors.length} failed` : ''
+        }.`
       );
     }
 
     setImporting(false);
 
-    if (res.success) {
-      setDuplicateModalOpen(false);
-      setParsedData(null);
-      setStagedAdvances([]);
-      setPasteContent('');
-      setActiveTab('history');
-    } else {
+    if (!res.success) {
       setUploadError(res.error || 'Failed to commit import records.');
+      return;
     }
+
+    if (advanceErrors.length > 0) {
+      setUploadError(
+        `Invoices were saved, but ${advanceErrors.length} Global Advance row(s) failed to allocate/save: ${advanceErrors[0]}`
+      );
+      return;
+    }
+
+    setDuplicateModalOpen(false);
+    setParsedData(null);
+    setStagedAdvances([]);
+    setPasteContent('');
+    setActiveTab('history');
   };
 
   // Finalize duplicate choices

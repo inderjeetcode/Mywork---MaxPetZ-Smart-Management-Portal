@@ -18,6 +18,7 @@ import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { CartDueRecord, ClientAdvanceTransaction, GlobalAdvanceClientSummary } from '../../types';
 import { normalizeClientIdKey } from '../../services/globalAdvanceEngine';
 import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
+import { ClientGlobalFinancialProfile } from '../shared/ClientGlobalFinancialProfile';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { AddFollowupModal } from './AddFollowupModal';
 import { formatCurrency, formatDate } from '../../utils/formatters';
@@ -49,6 +50,7 @@ export const CartDueClientsView: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClientKey, setSelectedClientKey] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'records' | 'financial'>('records');
   const [clientTypeFilter, setClientTypeFilter] = useState<'all' | 'ngo' | 'normal' | 'unclassified'>('all');
   const [clinicFilter, setClinicFilter] = useState('ALL');
   const [providerFilter, setProviderFilter] = useState('ALL');
@@ -488,6 +490,7 @@ export const CartDueClientsView: React.FC = () => {
                       onClick={() => {
                         setDrawerError(null);
                         setConfirmDeleteRecordId(null);
+                        setDrawerTab('records');
                         setSelectedClientKey(client.client_key);
                       }}
                     >
@@ -641,6 +644,7 @@ export const CartDueClientsView: React.FC = () => {
                             onClick={() => {
                               setDrawerError(null);
                               setConfirmDeleteRecordId(null);
+                              setDrawerTab('records');
                               setSelectedClientKey(client.client_key);
                             }}
                             className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
@@ -662,7 +666,7 @@ export const CartDueClientsView: React.FC = () => {
       {/* Slide-over Client Detail Ledger Drawer */}
       {selectedClientKey && activeClientSummary && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl h-full flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
+          <div className="w-full max-w-4xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl h-full flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
             {/* Drawer Header */}
             <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between bg-slate-50/50 dark:bg-slate-800/40">
               <div>
@@ -783,6 +787,32 @@ export const CartDueClientsView: React.FC = () => {
               </button>
             </div>
 
+            {/* Drawer Tab Switcher */}
+            <div className="px-4 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 bg-white dark:bg-slate-900 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('records')}
+                className={`px-3 py-2.5 border-b-2 transition-colors whitespace-nowrap ${
+                  drawerTab === 'records'
+                    ? 'border-indigo-600 text-indigo-700 dark:text-indigo-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Records &amp; Collections ({activeClientRecords.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('financial')}
+                className={`px-3 py-2.5 border-b-2 transition-colors whitespace-nowrap ${
+                  drawerTab === 'financial'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                Financial Overview &amp; Advance History
+              </button>
+            </div>
+
             {/* Drawer Content Tabs / Sections */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-6 text-xs">
               {drawerError && (
@@ -792,6 +822,28 @@ export const CartDueClientsView: React.FC = () => {
                 </div>
               )}
 
+              {drawerTab === 'financial' ? (
+                <ClientGlobalFinancialProfile
+                  clientId={activeClientSummary.client_id}
+                  clientName={activeClientSummary.client_name}
+                  onRequestReceiveAdvance={() =>
+                    setGlobalAdvanceModal({
+                      mode: 'receive',
+                      clientId: activeClientSummary.client_id,
+                      clientName: activeClientSummary.client_name,
+                    })
+                  }
+                  onRequestAllocateAdvance={txn =>
+                    setGlobalAdvanceModal({
+                      mode: 'allocate',
+                      clientId: txn.client_id,
+                      clientName: txn.client_name,
+                      existingTransaction: txn,
+                    })
+                  }
+                />
+              ) : (
+                <>
               {/* 1. Outstanding / Past Cart Records */}
               <div>
                 <h4 className="font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider text-[11px] mb-2.5">
@@ -974,6 +1026,8 @@ export const CartDueClientsView: React.FC = () => {
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
         </div>

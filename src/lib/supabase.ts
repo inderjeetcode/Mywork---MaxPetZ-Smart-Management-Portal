@@ -254,13 +254,23 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
       result.cartDueRpcReady = !colErr && !batchColErr && !rpcMissing;
 
       if (result.globalAdvanceConnected) {
+        const { error: allocColErr } = await supabase
+          .from('client_advance_allocations')
+          .select('id,status,original_outstanding,remaining_outstanding')
+          .limit(1);
+
         const { error: advRpcErr } = await supabase.rpc('global_preview_client_advance', {
           p_client_id: 'PROBE-001',
           p_advance_amount: 100,
         });
+        const { error: revRpcErr } = await supabase.rpc('global_reverse_advance_allocation', {
+          p_allocation_id: '00000000-0000-0000-0000-000000000000',
+        });
         const advRpcMissing =
           advRpcErr?.code === 'PGRST202' || advRpcErr?.message?.toLowerCase().includes('could not find the function');
-        result.globalAdvanceRpcReady = !advRpcMissing;
+        const revRpcMissing =
+          revRpcErr?.code === 'PGRST202' || revRpcErr?.message?.toLowerCase().includes('could not find the function');
+        result.globalAdvanceRpcReady = !allocColErr && !advRpcMissing && !revRpcMissing;
       }
 
       result.writeStatus = result.authSessionActive ? 'PASS' : 'FAIL';

@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
+  CartDueRecord,
   ClientAdvanceTransaction,
   ClientAdvanceAllocation,
   ClientAdvanceAuditLog,
+  ManualTargetAllocationInput,
   GlobalAdvanceAllocationPreview,
   GlobalAdvanceClientSummary,
   GlobalAdvanceSourceModule,
@@ -68,6 +70,7 @@ interface GlobalAdvanceContextType {
     advanceDate?: string;
     referenceNo?: string | null;
     idempotencyKey?: string | null;
+    extraCartRecords?: CartDueRecord[];
   }) => GlobalAdvanceAllocationPreview;
   receiveAndAllocateAdvance: (params: {
     clientId: string;
@@ -99,10 +102,18 @@ interface GlobalAdvanceContextType {
     maxAmount?: number;
     notes?: string;
     idempotencyKey?: string;
+    targetAllocations?: ManualTargetAllocationInput[];
   }) => Promise<{
     success: boolean;
     allocatedTotal?: number;
     allocations?: ClientAdvanceAllocation[];
+    error?: string;
+  }>;
+  reverseAllocation: (params: {
+    allocationId: string;
+    reason?: string;
+  }) => Promise<{
+    success: boolean;
     error?: string;
   }>;
   resolveAdvanceReview: (params: {
@@ -204,7 +215,16 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
       setAllocations(
         (allocRes.data || []).map((a: Record<string, unknown>) => ({
           ...(a as unknown as ClientAdvanceAllocation),
+          original_outstanding:
+            a.original_outstanding !== null && a.original_outstanding !== undefined
+              ? Number(a.original_outstanding)
+              : null,
           allocated_amount: Number(a.allocated_amount) || 0,
+          remaining_outstanding:
+            a.remaining_outstanding !== null && a.remaining_outstanding !== undefined
+              ? Number(a.remaining_outstanding)
+              : null,
+          status: a.status === 'REVERSED' ? 'REVERSED' : 'ACTIVE',
         }))
       );
       setAuditLogs((auditRes.data || []) as ClientAdvanceAuditLog[]);
@@ -253,13 +273,14 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
     const totalAdvanceReceived = round2(
       activeTxns.reduce((sum, t) => sum + (Number(t.amount_received) || 0), 0)
     );
+    const activeAllocs = allocations.filter(a => a.status !== 'REVERSED');
     const totalAllocatedToInvoices = round2(
-      allocations
+      activeAllocs
         .filter(a => a.target_module === 'INVOICE_DUES')
         .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
     );
     const totalAllocatedToCartDue = round2(
-      allocations
+      activeAllocs
         .filter(a => a.target_module === 'CART_DUE')
         .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
     );
@@ -304,7 +325,9 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
         referenceNo: params.referenceNo,
         idempotencyKey: params.idempotencyKey,
         invoices,
-        cartRecords,
+        cartRecords: params.extraCartRecords && params.extraCartRecords.length > 0
+          ? [...cartRecords, ...params.extraCartRecords]
+          : cartRecords,
         existingTransactions: transactions,
       }),
     [invoices, cartRecords, transactions]
@@ -371,29 +394,74 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
     const auth = await requireAuthSession();
     if (auth.error) return { success: false, error: auth.error };
 
-    const { data, error } = await supabase.rpc('global_allocate_existing_advance', {
+    const targetPayload =
+      params.targetAllocations && params.targetAllocations.length > 0
+        ? params.targetAllocations.map(t => ({
+            module: t.module,
+            record_id: t.recordId,
+            amount: round2(t.amount),
+          }))
+        : null;
+
+    let rpcRes = await supabase.rpc('global_allocate_existing_advance', {
       p_transaction_id: params.transactionId,
       p_max_amount: params.maxAmount !== undefined ? round2(params.maxAmount) : null,
       p_idempotency_key: params.idempotencyKey || crypto.randomUUID(),
       p_notes: params.notes?.trim() || null,
+      p_target_allocations: targetPayload,
+    });
+
+    // Backward-compatible retry ONLY in auto oldest-first mode if DB still has 4-arg signature
+    if (rpcRes.error && isRpcMissingError(rpcRes.error) && !targetPayload) {
+      rpcRes = await supabase.rpc('global_allocate_existing_advance', {
+        p_transaction_id: params.transactionId,
+        p_max_amount: params.maxAmount !== undefined ? round2(params.maxAmount) : null,
+        p_idempotency_key: params.idempotencyKey || crypto.randomUUID(),
+        p_notes: params.notes?.trim() || null,
+      });
+    }
+
+    if (rpcRes.error) {
+      if (isRpcMissingError(rpcRes.error)) {
+        return {
+          success: false,
+          error:
+            'Updated Global Client Advance RPCs are not installed yet. Run the Global Advance SQL migration in Settings & SQL.',
+        };
+      }
+      return { success: false, error: rpcRes.error.message };
+    }
+
+    await syncAllModules();
+    return {
+      success: true,
+      allocatedTotal: Number(rpcRes.data?.allocated_total) || 0,
+      allocations: (rpcRes.data?.allocations || []) as ClientAdvanceAllocation[],
+    };
+  };
+
+  const reverseAllocation: GlobalAdvanceContextType['reverseAllocation'] = async params => {
+    const auth = await requireAuthSession();
+    if (auth.error) return { success: false, error: auth.error };
+
+    const { error } = await supabase.rpc('global_reverse_advance_allocation', {
+      p_allocation_id: params.allocationId,
+      p_reason: params.reason?.trim() || null,
     });
 
     if (error) {
       if (isRpcMissingError(error)) {
         return {
           success: false,
-          error: 'Global Client Advance RPCs are not installed yet. Run Global Advance SQL in Settings & SQL.',
+          error:
+            'Allocation Reversal RPC (global_reverse_advance_allocation) is not installed yet. Run the updated Global Advance SQL migration in Settings & SQL.',
         };
       }
       return { success: false, error: error.message };
     }
 
     await syncAllModules();
-    return {
-      success: true,
-      allocatedTotal: Number(data?.allocated_total) || 0,
-      allocations: (data?.allocations || []) as ClientAdvanceAllocation[],
-    };
+    return { success: true };
   };
 
   const resolveAdvanceReview: GlobalAdvanceContextType['resolveAdvanceReview'] = async params => {
@@ -461,6 +529,7 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
         previewAdvance,
         receiveAndAllocateAdvance,
         allocateExistingAdvance,
+        reverseAllocation,
         resolveAdvanceReview,
         reconcileLegacyAdvances,
       }}

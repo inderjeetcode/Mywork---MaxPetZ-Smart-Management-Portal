@@ -99,14 +99,20 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
       const recordsToInsert = duplicateCheckResult.uniqueRecords;
       const recordsToUpdate: { id: string; data: Partial<CartDueRecord> }[] = [];
 
-      // Process duplicates according to resolution action
+      // Process duplicates according to resolution action while preserving prior payments/allocations
       duplicateCheckResult.duplicates.forEach(d => {
         if (d.action === 'update') {
+          const existingRec = records.find(r => r.id === d.existingId);
+          const alreadyPaid = existingRec ? Number(existingRec.paid_amount) || 0 : 0;
+          const nextRemaining = Math.round(Math.max(0, d.newAmount - alreadyPaid) * 100) / 100;
+          const nextStatus =
+            nextRemaining === 0 ? 'Paid' : alreadyPaid > 0 ? 'Partial' : 'Unpaid';
           recordsToUpdate.push({
             id: d.existingId,
             data: {
-              remaining_amount: d.newAmount,
               original_amount: d.newAmount,
+              remaining_amount: nextRemaining,
+              status: nextStatus,
               updated_at: new Date().toISOString(),
             },
           });
@@ -128,6 +134,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
       }
 
       let advNote = '';
+      const advanceErrors: string[] = [];
       if (parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0) {
         let processed = 0;
         let flagged = 0;
@@ -148,8 +155,23 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
           if (advRes.duplicate) dupBlocked += 1;
           else if (advRes.reviewRequired) flagged += 1;
           else if (advRes.success) processed += 1;
+          else {
+            advanceErrors.push(
+              `Row ${adv.rowIndex} (${adv.clientId || adv.clientName}): ${advRes.error || 'Advance allocation failed'}`
+            );
+          }
         }
-        advNote = ` Global Advances: ${processed} allocated/credited, ${flagged} flagged for review, ${dupBlocked} duplicate(s) blocked.`;
+        advNote = ` Global Advances: ${processed} allocated/credited, ${flagged} flagged for review, ${dupBlocked} duplicate(s) blocked${
+          advanceErrors.length > 0 ? `, ${advanceErrors.length} failed` : ''
+        }.`;
+      }
+
+      if (advanceErrors.length > 0) {
+        setImportErrorMsg(
+          `Cart Due rows saved (${recordsToInsert.length} inserted, ${recordsToUpdate.length} updated), but ${advanceErrors.length} Global Advance row(s) failed: ${advanceErrors[0]}`
+        );
+        setImporting(false);
+        return;
       }
 
       setImportSuccessMsg(
@@ -209,7 +231,7 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             <span>{headingTitle}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Import <strong className="font-mono">cart due auto format.xlsx</strong> files, audit import batches, and manage Cart Due ledger records
+            Import 9-column <strong className="font-mono">cart_due_auto_format.xlsx</strong> files, audit import batches, and manage Cart Due ledger records
           </p>
         </div>
 
@@ -267,8 +289,8 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
             Upload cart due auto format.xlsx or CSV
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1">
-            Expected 6 columns: <strong className="font-mono">Sr.No</strong>, <strong className="font-mono">Client</strong>, <strong className="font-mono">Provider</strong>, <strong className="font-mono">Date</strong>, <strong className="font-mono">Extension</strong> (Outstanding Due), <strong className="font-mono">Client id</strong>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl mx-auto mt-1">
+            Exact 9 columns: <strong className="font-mono">Date</strong>, <strong className="font-mono">Clientid</strong> (TEXT), <strong className="font-mono">Client</strong>, <strong className="font-mono">User</strong>, <strong className="font-mono">Invoice Amount</strong>, plus optional <strong className="font-mono">Advance Amount</strong>, <strong className="font-mono">Advance Date</strong>, <strong className="font-mono">Advance Reference</strong>, <strong className="font-mono">Advance Notes</strong>
           </p>
         </div>
 
@@ -346,66 +368,131 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             </div>
           )}
 
-          {/* Combined Global Advance Import Preview */}
-          {parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0 && (
-            <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-emerald-200 dark:border-emerald-900 flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                  Global Client Advance Import Preview ({parseResult.stagedAdvances.length} Row{parseResult.stagedAdvances.length === 1 ? '' : 's'})
+          {/* Parsed Cart Due Rows Preview */}
+          {parseResult.validRows.length > 0 && (
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  Parsed Cart Due Rows Preview ({Math.min(10, parseResult.validRows.length)} of {parseResult.validRows.length})
                 </span>
-                <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  Checked against combined Invoice Dues + Cart Due oldest-first
+                <span className="text-[11px] text-slate-500">
+                  Clientid preserved as TEXT · User mapped cleanly
                 </span>
               </div>
-              <div className="overflow-x-auto max-h-52">
+              <div className="overflow-x-auto max-h-48">
                 <table className="w-full text-left text-[11px]">
-                  <thead className="bg-white/70 dark:bg-slate-900/60 text-slate-500 font-semibold border-b border-emerald-200 dark:border-emerald-900">
+                  <thead className="bg-white dark:bg-slate-900 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
                     <tr>
-                      <th className="py-1.5 px-2.5">Client ID</th>
-                      <th className="py-1.5 px-2.5">Client Name</th>
-                      <th className="py-1.5 px-2.5 text-right">Inv. Due</th>
-                      <th className="py-1.5 px-2.5 text-right">Cart Due</th>
-                      <th className="py-1.5 px-2.5 text-right">Advance</th>
-                      <th className="py-1.5 px-2.5 text-right">Prop. Inv</th>
-                      <th className="py-1.5 px-2.5 text-right">Prop. Cart</th>
-                      <th className="py-1.5 px-2.5 text-right">Excess Credit</th>
-                      <th className="py-1.5 px-2.5">Check</th>
+                      <th className="py-1.5 px-2.5">Date</th>
+                      <th className="py-1.5 px-2.5">Clientid</th>
+                      <th className="py-1.5 px-2.5">Client</th>
+                      <th className="py-1.5 px-2.5">User</th>
+                      <th className="py-1.5 px-2.5 text-right">Invoice Amount</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 bg-white dark:bg-slate-900">
-                    {parseResult.stagedAdvances.map(adv => {
-                      const prev = previewAdvance({
-                        clientId: adv.clientId,
-                        clientName: adv.clientName,
-                        advanceAmount: adv.advanceAmount,
-                        advanceDate: adv.advanceDate,
-                        referenceNo: adv.referenceNo,
-                        idempotencyKey: adv.idempotencyKey,
-                      });
-                      return (
-                        <tr key={`${adv.rowIndex}-${adv.idempotencyKey}`}>
-                          <td className="py-1.5 px-2.5 font-mono font-bold">{adv.clientId || 'MISSING'}</td>
-                          <td className="py-1.5 px-2.5">{adv.clientName}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.invoiceOutstanding)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.cartDueOutstanding)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold text-emerald-600">{formatCurrency(adv.advanceAmount)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedInvoiceAllocation)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedCartDueAllocation)}</td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-amber-600">{formatCurrency(prev.excessAvailableAdvanceCredit)}</td>
-                          <td className="py-1.5 px-2.5 font-semibold">
-                            {prev.duplicateDetected ? (
-                              <span className="text-rose-600">DUPLICATE</span>
-                            ) : prev.reviewRequired ? (
-                              <span className="text-amber-600">NEEDS REVIEW</span>
-                            ) : (
-                              <span className="text-emerald-600">CLEAR</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                    {parseResult.validRows.slice(0, 10).map((row, idx) => (
+                      <tr key={idx}>
+                        <td className="py-1.5 px-2.5 font-mono text-slate-500">{formatDate(row.record_date)}</td>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {row.client_id || <span className="text-slate-400 italic">Missing</span>}
+                        </td>
+                        <td className="py-1.5 px-2.5 font-medium">{row.client_name}</td>
+                        <td className="py-1.5 px-2.5 text-slate-600 dark:text-slate-400">{row.provider_name}</td>
+                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-semibold">
+                          {formatCurrency(row.original_amount)}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {/* Combined Global Advance Import Preview */}
+          {parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0 && (() => {
+            const extraCartRecords: CartDueRecord[] = duplicateCheckResult.uniqueRecords.map((r, i) => ({
+              ...r,
+              id: `staged-cart-${i}`,
+            }));
+            return (
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-emerald-200 dark:border-emerald-900 flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    Global Client Advance Import Preview ({parseResult.stagedAdvances.length} Row{parseResult.stagedAdvances.length === 1 ? '' : 's'})
+                  </span>
+                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                    Checked against combined Invoice Dues + Cart Due oldest-first
+                  </span>
+                </div>
+                <div className="overflow-x-auto max-h-52">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-white/70 dark:bg-slate-900/60 text-slate-500 font-semibold border-b border-emerald-200 dark:border-emerald-900">
+                      <tr>
+                        <th className="py-1.5 px-2.5">Client ID</th>
+                        <th className="py-1.5 px-2.5">Client Name</th>
+                        <th className="py-1.5 px-2.5 text-right">Inv. Due</th>
+                        <th className="py-1.5 px-2.5 text-right">Cart Due</th>
+                        <th className="py-1.5 px-2.5 text-right">Advance</th>
+                        <th className="py-1.5 px-2.5 text-right">Prop. Inv</th>
+                        <th className="py-1.5 px-2.5 text-right">Prop. Cart</th>
+                        <th className="py-1.5 px-2.5 text-right">Excess Credit</th>
+                        <th className="py-1.5 px-2.5">Check</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-emerald-100 dark:divide-emerald-900/40 bg-white dark:bg-slate-900">
+                      {parseResult.stagedAdvances.map(adv => {
+                        const prev = previewAdvance({
+                          clientId: adv.clientId,
+                          clientName: adv.clientName,
+                          advanceAmount: adv.advanceAmount,
+                          advanceDate: adv.advanceDate,
+                          referenceNo: adv.referenceNo,
+                          idempotencyKey: adv.idempotencyKey,
+                          extraCartRecords,
+                        });
+                        return (
+                          <tr key={`${adv.rowIndex}-${adv.idempotencyKey}`}>
+                            <td className="py-1.5 px-2.5 font-mono font-bold">{adv.clientId || 'MISSING'}</td>
+                            <td className="py-1.5 px-2.5">{adv.clientName}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.invoiceOutstanding)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.cartDueOutstanding)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold text-emerald-600">{formatCurrency(adv.advanceAmount)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedInvoiceAllocation)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums">{formatCurrency(prev.proposedCartDueAllocation)}</td>
+                            <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-amber-600">{formatCurrency(prev.excessAvailableAdvanceCredit)}</td>
+                            <td className="py-1.5 px-2.5 font-semibold">
+                              {prev.duplicateDetected ? (
+                                <span className="text-rose-600">DUPLICATE</span>
+                              ) : prev.reviewRequired ? (
+                                <span className="text-amber-600">NEEDS REVIEW</span>
+                              ) : (
+                                <span className="text-emerald-600">CLEAR</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
+          {parseResult.invalidRows.length > 0 && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-rose-800 dark:text-rose-200 space-y-1.5">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Rejected Validation Rows ({parseResult.invalidRows.length})</span>
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1 text-[11px]">
+                {parseResult.invalidRows.map((inv, idx) => (
+                  <div key={idx}>
+                    Row {inv.rowIndex}: {inv.error}
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -423,11 +510,17 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             </button>
             <button
               onClick={handleCommitImport}
-              disabled={importing}
+              disabled={importing || (parseResult.validRows.length === 0 && parseResult.stagedAdvances.length === 0)}
               className="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>{importing ? 'Importing Records...' : `Commit Import (${parseResult.validRows.length} Rows)`}</span>
+              <span>
+                {importing
+                  ? 'Importing Records...'
+                  : `Commit Import (${parseResult.validRows.length} Due Rows${
+                      parseResult.stagedAdvances.length > 0 ? ` + ${parseResult.stagedAdvances.length} Advances` : ''
+                    })`}
+              </span>
             </button>
           </div>
         </div>

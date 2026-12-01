@@ -507,6 +507,15 @@ export interface ClientAdvanceTransaction {
   updated_at: string;
 }
 
+export type AdvanceAllocationStatus = 'ACTIVE' | 'REVERSED';
+
+export type AdvanceTransactionLifecycleStatus =
+  | 'Fully Allocated'
+  | 'Partially Allocated'
+  | 'Credit Available'
+  | 'Pending Allocation'
+  | 'Reversed';
+
 export interface ClientAdvanceAllocation {
   id: string;
   advance_transaction_id: string;
@@ -515,12 +524,52 @@ export interface ClientAdvanceAllocation {
   target_record_id: string;
   target_record_ref?: string | null;
   target_record_date?: string | null;
+  original_outstanding?: number | null;
   allocated_amount: number;
+  remaining_outstanding?: number | null;
   allocation_date: string; // YYYY-MM-DD
+  status?: AdvanceAllocationStatus;
+  reversed_at?: string | null;
+  reversed_by?: string | null;
+  reversal_reason?: string | null;
   notes?: string | null;
   idempotency_key?: string | null;
   created_by?: string | null;
   created_at: string;
+}
+
+export interface ManualTargetAllocationInput {
+  module: GlobalAdvanceTargetModule;
+  recordId: string;
+  amount: number;
+}
+
+export interface ClientFinancialOverview {
+  clientId: string;
+  normalizedClientId: string;
+  totalInvoiceBilled: number;
+  totalCartDueBilled: number;
+  totalCombinedBilled: number;
+  totalAdvanceReceived: number;
+  totalAdvanceAllocatedToInvoiceDues: number;
+  totalAdvanceAllocatedToCartDue: number;
+  availableAdvanceCredit: number;
+  invoiceDuesOutstanding: number;
+  cartDueOutstanding: number;
+  combinedOutstanding: number;
+  totalActualCollections: number;
+  directNonAdvanceCollections: number;
+  flaggedNeedsReviewAmount: number;
+}
+
+export interface ClientAdvanceHistoryRow {
+  transaction: ClientAdvanceTransaction;
+  invoiceDeducted: number;
+  cartDeducted: number;
+  totalDeducted: number;
+  remainingAdvance: number;
+  status: AdvanceTransactionLifecycleStatus;
+  allocations: ClientAdvanceAllocation[];
 }
 
 export interface ClientAdvanceAuditLog {
@@ -604,3 +653,4 @@ export interface StagedImportAdvanceRow {
   notes: string;
   idempotencyKey: string;
 }
+

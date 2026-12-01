@@ -1,20 +1,15 @@
-import React, { useState, useRef } from 'react';
-import { 
-  TrendingUp, 
-  Wallet, 
-  CreditCard, 
-  Plus, 
-  ArrowRight, 
-  Clock, 
-  CheckCircle, 
-  AlertCircle,
-  FileText,
-  DollarSign
+import React, { useState } from 'react';
+import {
+  TrendingUp,
+  Wallet,
+  ArrowRight,
+  DollarSign,
 } from 'lucide-react';
 import { useCartDue } from '../../context/CartDueContext';
-import { CartDuePaymentMethod } from '../../types';
+import { useGlobalAdvance } from '../../context/GlobalAdvanceContext';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { GlobalAdvanceManagementView } from '../shared/GlobalAdvanceManagementView';
+import { GlobalAdvancePreviewModal } from '../shared/GlobalAdvancePreviewModal';
 
 interface CartDueCollectionsViewProps {
   focusSection?: 'all' | 'collections' | 'advances';
@@ -30,41 +25,24 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
     records,
     totalCollectionReceived,
     availableAdvanceCredit,
-    addAdvanceCredit,
-    allocateAdvanceCredit,
   } = useCartDue();
+  const {
+    transactions: globalTransactions,
+    totals: globalTotals,
+  } = useGlobalAdvance();
 
   // Route dedicated Advance Credits sidebar item to the unified Global Client Advance workbench
   if (focusSection === 'advances') {
     return <GlobalAdvanceManagementView embedded />;
   }
 
-  // Modals state
-  const [directAdvanceModalOpen, setDirectAdvanceModalOpen] = useState(false);
-  const [allocationModalOpen, setAllocationModalOpen] = useState(false);
-
-  // Direct Advance Form State
-  const [advClientId, setAdvClientId] = useState('');
-  const [advClientName, setAdvClientName] = useState('');
-  const [advAmount, setAdvAmount] = useState('');
-  const [advMethod, setAdvMethod] = useState<CartDuePaymentMethod>('UPI');
-  const [advNotes, setAdvNotes] = useState('');
-  const [advLoading, setAdvLoading] = useState(false);
-  const [advError, setAdvError] = useState<string | null>(null);
-  const advIdemKeyRef = useRef<string>(crypto.randomUUID());
-
-  // Allocation Form State
-  const [selectedCreditId, setSelectedCreditId] = useState('');
-  const [selectedRecordId, setSelectedRecordId] = useState('');
-  const [allocAmount, setAllocAmount] = useState('');
-  const [allocLoading, setAllocLoading] = useState(false);
-  const [allocError, setAllocError] = useState<string | null>(null);
-  const allocIdemKeyRef = useRef<string>(crypto.randomUUID());
-
+  const [globalAdvanceModal, setGlobalAdvanceModal] = useState<'receive' | 'allocate' | null>(null);
+  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [paymentCategoryFilter, setPaymentCategoryFilter] = useState<'all' | 'ngo' | 'normal' | 'unclassified'>('all');
 
-  // Open records that can receive advance credit
-  const openDueRecords = records.filter(r => r.remaining_amount > 0);
+  const firstAllocatableTxn = globalTransactions.find(
+    t => Number(t.available_amount) > 0 && t.review_status !== 'NEEDS_REVIEW' && t.review_status !== 'REJECTED'
+  );
 
   const displayedPayments = contextFilteredPayments.filter(p => {
     if (paymentCategoryFilter !== 'all') {
@@ -79,70 +57,6 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
 
   const showCollections = focusSection === 'all' || focusSection === 'collections';
   const showAdvances = focusSection === 'all';
-
-  const handleCreateDirectAdvance = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAdvError(null);
-    const amount = parseFloat(advAmount) || 0;
-    if (amount <= 0 || !advClientId.trim() || !advClientName.trim()) {
-      setAdvError('Client ID, Client Name, and a positive advance amount are required.');
-      return;
-    }
-
-    setAdvLoading(true);
-    const res = await addAdvanceCredit(
-      advClientId.trim(),
-      advClientName.trim(),
-      amount,
-      advMethod,
-      advNotes.trim(),
-      advIdemKeyRef.current
-    );
-    setAdvLoading(false);
-
-    if (!res.success) {
-      setAdvError(res.error || 'Failed to deposit advance credit.');
-      return;
-    }
-
-    advIdemKeyRef.current = crypto.randomUUID();
-    setDirectAdvanceModalOpen(false);
-    setAdvClientId('');
-    setAdvClientName('');
-    setAdvAmount('');
-    setAdvNotes('');
-  };
-
-  const handleAllocateCredit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAllocError(null);
-    const amount = parseFloat(allocAmount) || 0;
-    if (amount <= 0 || !selectedCreditId || !selectedRecordId) {
-      setAllocError('Please select both an advance credit account, an open cart record, and a valid amount.');
-      return;
-    }
-
-    setAllocLoading(true);
-    const res = await allocateAdvanceCredit(
-      selectedCreditId,
-      selectedRecordId,
-      amount,
-      undefined,
-      allocIdemKeyRef.current
-    );
-    setAllocLoading(false);
-
-    if (!res.success) {
-      setAllocError(res.error || 'Failed to allocate credit.');
-      return;
-    }
-
-    allocIdemKeyRef.current = crypto.randomUUID();
-    setAllocationModalOpen(false);
-    setSelectedCreditId('');
-    setSelectedRecordId('');
-    setAllocAmount('');
-  };
 
   return (
     <div className="space-y-6">
@@ -166,33 +80,32 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
           {showAdvances && (
             <>
               <button
-                onClick={() => {
-                  setAdvError(null);
-                  advIdemKeyRef.current = crypto.randomUUID();
-                  setDirectAdvanceModalOpen(true);
-                }}
+                onClick={() => setGlobalAdvanceModal('receive')}
                 className="px-3 py-2 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
               >
                 <Wallet className="w-3.5 h-3.5" />
-                <span>Add Direct Advance</span>
+                <span>Receive Global Advance</span>
               </button>
-              {availableAdvanceCredit > 0 && openDueRecords.length > 0 && (
+              {firstAllocatableTxn && globalTotals.combinedClientOutstanding > 0 && (
                 <button
-                  onClick={() => {
-                    setAllocError(null);
-                    allocIdemKeyRef.current = crypto.randomUUID();
-                    setAllocationModalOpen(true);
-                  }}
+                  onClick={() => setGlobalAdvanceModal('allocate')}
                   className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs flex items-center gap-1.5 transition-colors"
                 >
                   <ArrowRight className="w-3.5 h-3.5" />
-                  <span>Allocate Advance to Due</span>
+                  <span>Allocate Global Credit</span>
                 </button>
               )}
             </>
           )}
         </div>
       </div>
+
+      {bannerMsg && (
+        <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <span>{bannerMsg}</span>
+          <button onClick={() => setBannerMsg(null)} className="font-semibold text-emerald-700">Dismiss</button>
+        </div>
+      )}
 
       {/* Summary KPI Strip */}
       <div className={`grid grid-cols-1 ${focusSection === 'all' ? 'sm:grid-cols-2' : ''} gap-4`}>
@@ -284,15 +197,12 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
                         {formatCurrency(adv.available_credit)}
                       </td>
                       <td className="py-2.5 px-3 text-right">
-                        {adv.available_credit > 0 && openDueRecords.some(r => r.client_id === adv.client_id) && (
+                        {adv.available_credit > 0 && (
                           <button
-                            onClick={() => {
-                              setSelectedCreditId(adv.id);
-                              setAllocationModalOpen(true);
-                            }}
+                            onClick={() => setGlobalAdvanceModal('receive')}
                             className="px-2.5 py-1 text-[11px] font-semibold rounded bg-purple-50 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 hover:bg-purple-100 transition-colors"
                           >
-                            Allocate
+                            Use Global Ledger
                           </button>
                         )}
                       </td>
@@ -459,237 +369,13 @@ export const CartDueCollectionsView: React.FC<CartDueCollectionsViewProps> = ({
         </div>
       )}
 
-      {/* Direct Advance Deposit Modal */}
-      {directAdvanceModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Wallet className="w-4 h-4 text-purple-600" />
-                <span>Deposit Direct Client Advance Credit</span>
-              </h3>
-              <button
-                onClick={() => setDirectAdvanceModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                ✕
-              </button>
-            </div>
-
-            {advError && (
-              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-1.5 border border-rose-200 dark:border-rose-800">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{advError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleCreateDirectAdvance} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Client ID *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. 001082"
-                  value={advClientId}
-                  onChange={e => setAdvClientId(e.target.value)}
-                  className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Client Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Aarav Mehta"
-                  value={advClientName}
-                  onChange={e => setAdvClientName(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Advance Amount (₹) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  min="1"
-                  placeholder="e.g. 15000"
-                  value={advAmount}
-                  onChange={e => setAdvAmount(e.target.value)}
-                  className="w-full px-3 py-2 font-mono font-bold text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Deposit Method *
-                </label>
-                <select
-                  value={advMethod}
-                  onChange={e => setAdvMethod(e.target.value as CartDuePaymentMethod)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                >
-                  <option value="UPI">UPI / QR Code</option>
-                  <option value="Cash">Cash</option>
-                  <option value="Credit Card">Credit Card</option>
-                  <option value="Debit Card">Debit Card</option>
-                  <option value="NetBanking">NetBanking / NEFT</option>
-                  <option value="Cheque">Cheque</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Notes
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Pre-paid deposit for scheduled dental surgery"
-                  value={advNotes}
-                  onChange={e => setAdvNotes(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDirectAdvanceModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-400"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={advLoading}
-                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-700 text-white shadow-xs"
-                >
-                  {advLoading ? 'Saving...' : 'Deposit Advance'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Allocate Advance to Due Modal */}
-      {allocationModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <ArrowRight className="w-4 h-4 text-emerald-600" />
-                <span>Allocate Advance Credit to Open Due</span>
-              </h3>
-              <button
-                onClick={() => setAllocationModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                ✕
-              </button>
-            </div>
-
-            {allocError && (
-              <div className="p-2.5 rounded-lg bg-rose-50 text-rose-700 text-xs flex items-start gap-1.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{allocError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleAllocateCredit} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Source Advance Credit Account *
-                </label>
-                <select
-                  required
-                  value={selectedCreditId}
-                  onChange={e => {
-                    setSelectedCreditId(e.target.value);
-                    const adv = advanceCredits.find(a => a.id === e.target.value);
-                    if (adv) setAllocAmount(String(adv.available_credit));
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                >
-                  <option value="">-- Select Client Advance Account --</option>
-                  {advanceCredits
-                    .filter(a => a.available_credit > 0)
-                    .map(a => (
-                      <option key={a.id} value={a.id}>
-                        {a.client_name} ({a.client_id}) · Avail: {formatCurrency(a.available_credit)}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Target Open Cart Due Record *
-                </label>
-                <select
-                  required
-                  value={selectedRecordId}
-                  onChange={e => {
-                    setSelectedRecordId(e.target.value);
-                    const rec = openDueRecords.find(r => r.id === e.target.value);
-                    const adv = advanceCredits.find(a => a.id === selectedCreditId);
-                    if (rec && adv) {
-                      setAllocAmount(String(Math.min(rec.remaining_amount, adv.available_credit)));
-                    }
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                >
-                  <option value="">-- Select Open Due Record --</option>
-                  {openDueRecords.map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.client_name} ({r.client_id}) · Due: {formatCurrency(r.remaining_amount)} [{r.provider_name}]
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Amount to Allocate (₹) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  min="1"
-                  value={allocAmount}
-                  onChange={e => setAllocAmount(e.target.value)}
-                  className="w-full px-3 py-2 font-mono font-bold text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAllocationModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg text-slate-600 dark:text-slate-400"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={allocLoading}
-                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
-                >
-                  {allocLoading ? 'Allocating...' : 'Confirm Allocation'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {globalAdvanceModal && (
+        <GlobalAdvancePreviewModal
+          mode={globalAdvanceModal}
+          existingTransaction={globalAdvanceModal === 'allocate' ? firstAllocatableTxn : undefined}
+          onClose={() => setGlobalAdvanceModal(null)}
+          onSuccess={msg => setBannerMsg(msg)}
+        />
       )}
     </div>
   );
