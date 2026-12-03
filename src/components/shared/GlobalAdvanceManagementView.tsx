@@ -40,6 +40,7 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
     refreshGlobalAdvances,
     reverseAllocation,
     resolveAdvanceReview,
+    reprocessUnallocatedAdvances,
     reconcileLegacyAdvances,
   } = useGlobalAdvance();
 
@@ -59,6 +60,7 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [reprocessing, setReprocessing] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [reversingAllocId, setReversingAllocId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
@@ -96,6 +98,21 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
     }
     setActionMsg(
       `Reconciled ${res.migratedCount || 0} legacy Cart Due credit account(s) totaling ${formatCurrency(res.migratedAmount || 0)} into the Global Advance Ledger.`
+    );
+  };
+
+  const handleReprocessUnallocated = async () => {
+    setActionErr(null);
+    setActionMsg(null);
+    setReprocessing(true);
+    const res = await reprocessUnallocatedAdvances();
+    setReprocessing(false);
+    if (!res.success) {
+      setActionErr(res.error || 'Failed to reprocess unallocated advances.');
+      return;
+    }
+    setActionMsg(
+      `Reprocessed ${res.processedCount || 0} unallocated advance transaction(s), applying ${formatCurrency(res.totalAllocated || 0)} oldest-first across Invoice Dues and Cart Due.`
     );
   };
 
@@ -215,6 +232,30 @@ export const GlobalAdvanceManagementView: React.FC<GlobalAdvanceManagementViewPr
               {syncError || 'Open Dues Dashboard -> Settings & SQL and run the Global Advance SQL migration script to enable atomic cross-module advances.'}
             </p>
           </div>
+        </div>
+      )}
+
+      {totals.readyToAllocateCount > 0 && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <RefreshCw className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                {totals.readyToAllocateCount} Unallocated Advance Transaction(s) Match Open Client Dues
+              </div>
+              <p className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5">
+                Safely run oldest-first cross-module allocation on existing unallocated advance receipts without creating duplicate transactions.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={reprocessing}
+            onClick={handleReprocessUnallocated}
+            className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shrink-0 disabled:opacity-50"
+          >
+            {reprocessing ? 'Reprocessing...' : `Reprocess Unallocated (${totals.readyToAllocateCount})`}
+          </button>
         </div>
       )}
 

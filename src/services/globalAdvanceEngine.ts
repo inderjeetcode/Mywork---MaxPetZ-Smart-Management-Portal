@@ -57,14 +57,17 @@ export function isValidClientId(clientId: string | null | undefined): boolean {
  * "Aarav Mehta (Pet: Leo)" vs "Aarav Mehta (Pet: Max)" under the same Client ID.
  */
 export function normalizeOwnerBaseName(name: string | null | undefined): string {
-  const stripped = String(name ?? '')
+  const cleaned = String(name ?? '')
     .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s*-\s*pet\b.*$/gi, ' ')
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .toLowerCase();
-  if (!stripped || stripped === 'unknown client' || stripped === 'unknown') return '';
-  return stripped;
+    .toLowerCase()
+    .replace(/^(mr|mrs|ms|miss|dr|shri|smt)\s+/i, '')
+    .trim();
+  if (!cleaned || cleaned === 'unknown client' || cleaned === 'unknown') return '';
+  return cleaned;
 }
 
 export function detectClientIdIssue(params: {
@@ -212,7 +215,8 @@ export function detectDuplicateAdvanceTransaction(params: {
 /**
  * Fetches all eligible open records across BOTH Invoice Dues and Cart Due sorted strictly by:
  * 1. Record / Invoice date ASC (oldest first)
- * 2. Stable Record ID ASC (tie-breaker)
+ * 2. Target module ASC ('CART_DUE' before 'INVOICE_DUES', matching SQL ORDER BY target_module ASC)
+ * 3. Stable Record ID ASC (tie-breaker)
  */
 export function getOrderedEligibleCandidates(params: {
   clientId: string;
@@ -259,6 +263,9 @@ export function getOrderedEligibleCandidates(params: {
   candidates.sort((a, b) => {
     if (a.recordDate !== b.recordDate) {
       return a.recordDate.localeCompare(b.recordDate);
+    }
+    if (a.module !== b.module) {
+      return a.module.localeCompare(b.module);
     }
     return a.id.localeCompare(b.id);
   });

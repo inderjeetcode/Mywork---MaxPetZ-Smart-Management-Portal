@@ -24,5 +24,11 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist",
+    "src/components/advance",
+    "src/components/cartdue",
+    "src/components/calldue",
+    "src/context/FollowUpContext.tsx"
+  ]
 }

@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Invoice, NGO, ClientType, StagedImportAdvanceRow } from '../types';
-import { preserveTrimmedClientId, round2 } from './globalAdvanceEngine';
+import { isValidClientId, preserveTrimmedClientId, round2 } from './globalAdvanceEngine';
 
 export interface ColumnMapping {
   date: string;
@@ -193,6 +193,8 @@ export function validateImportRows(
     }
   });
 
+  const parseSessionNonce = batchId || crypto.randomUUID().slice(0, 8);
+
   return rawRows.map((row, index) => {
     const errors: string[] = [];
 
@@ -268,8 +270,18 @@ export function validateImportRows(
       : '';
 
     const cleanPreservedClientId = preserveTrimmedClientId(clientId);
+    if (advanceAmount > 0 && !isValidClientId(cleanPreservedClientId)) {
+      errors.push(
+        `Row ${index + 1}: Valid Client ID is mandatory when Advance Amount > 0 (got "${cleanPreservedClientId || 'blank'}")`
+      );
+    }
+
+    const advIdemScope = advanceReference
+      ? `REF:${advanceReference.toUpperCase()}`
+      : `BATCH:${parseSessionNonce}:ROW${index + 1}`;
+
     const stagedAdvance: StagedImportAdvanceRow | null =
-      advanceAmount > 0
+      advanceAmount > 0 && isValidClientId(cleanPreservedClientId)
         ? {
             rowIndex: index + 1,
             clientId: cleanPreservedClientId,
@@ -280,7 +292,7 @@ export function validateImportRows(
             referenceNo: advanceReference,
             notes: advanceNotes || `Imported with Invoice ${invoiceNo}`,
             sourceModule: 'INVOICE_DUES',
-            idempotencyKey: `imp:INV:${invoiceNo}:${cleanPreservedClientId || 'NOID'}:${advanceReference || `ROW${index + 1}`}:${advanceDate}:${advanceAmount.toFixed(2)}`,
+            idempotencyKey: `imp:INV:${invoiceNo}:${cleanPreservedClientId}:${advIdemScope}:${advanceDate}:${advanceAmount.toFixed(2)}`,
           }
         : null;
 

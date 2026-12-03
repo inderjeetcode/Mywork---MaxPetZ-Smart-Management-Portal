@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { CartDueRecord, CartDueDuplicateResolution, StagedImportAdvanceRow } from '../types';
-import { preserveTrimmedClientId, round2 } from './globalAdvanceEngine';
+import { isValidClientId, preserveTrimmedClientId } from './globalAdvanceEngine';
 
 export const CART_DUE_TEMPLATE_COLUMNS = [
   'Date',
@@ -144,7 +144,8 @@ export function parseCurrencyAmount(value: unknown): number {
  */
 export function normalizeCartDueRow(
   row: Record<string, unknown>,
-  index: number
+  index: number,
+  parseSessionNonce?: string
 ): { record?: Omit<CartDueRecord, 'id'>; stagedAdvance?: StagedImportAdvanceRow | null; error?: string } {
   const keys = Object.keys(row);
 
@@ -209,6 +210,12 @@ export function normalizeCartDueRow(
     return { error: `Row ${index + 1}: Both Invoice Amount and Advance Amount are 0 for Client "${clientName}"` };
   }
 
+  if (advanceAmount > 0 && !isValidClientId(clientId)) {
+    return {
+      error: `Row ${index + 1}: Valid Clientid is mandatory when Advance Amount > 0 (got "${clientId || 'blank'}") for Client "${clientName}"`,
+    };
+  }
+
   const rawAdvDate = advDateKey ? row[advDateKey] : undefined;
   const hasAdvDate = rawAdvDate !== null && rawAdvDate !== undefined && String(rawAdvDate).trim() !== '';
   let advanceDate = parsedDate;
@@ -226,6 +233,11 @@ export function normalizeCartDueRow(
     ? String(row[srNoKey]).trim()
     : index + 1;
 
+  const sessionToken = parseSessionNonce || crypto.randomUUID().slice(0, 8);
+  const idemScope = advanceRef
+    ? `REF:${advanceRef.toUpperCase()}`
+    : `BATCH:${sessionToken}:ROW${index + 1}`;
+
   const stagedAdvance: StagedImportAdvanceRow | null =
     advanceAmount > 0
       ? {
@@ -238,7 +250,7 @@ export function normalizeCartDueRow(
           referenceNo: advanceRef,
           notes: advanceNotes || `Imported via Cart Due sheet (${providerName})`,
           sourceModule: 'CART_DUE',
-          idempotencyKey: `imp:CART:${clientId || 'NOID'}:${advanceRef || `ROW${index + 1}-${providerName}`}:${advanceDate}:${advanceAmount.toFixed(2)}`,
+          idempotencyKey: `imp:CART:${clientId}:${idemScope}:${advanceDate}:${advanceAmount.toFixed(2)}`,
         }
       : null;
 
@@ -338,11 +350,12 @@ export function parseCartDueArrayBuffer(
     }
   }
 
+  const parseSessionNonce = crypto.randomUUID().slice(0, 8);
   rawRows.forEach((row, idx) => {
     const hasValues = Object.values(row).some(v => v !== null && v !== undefined && String(v).trim() !== '');
     if (!hasValues) return;
 
-    const { record, stagedAdvance, error } = normalizeCartDueRow(row, idx);
+    const { record, stagedAdvance, error } = normalizeCartDueRow(row, idx, parseSessionNonce);
     if (record) {
       if (record.original_amount > 0 || !stagedAdvance) {
         validRows.push(record);

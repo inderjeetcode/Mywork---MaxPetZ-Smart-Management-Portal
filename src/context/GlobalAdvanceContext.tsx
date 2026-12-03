@@ -85,6 +85,7 @@ interface GlobalAdvanceContextType {
     sourceRecordId?: string | null;
     idempotencyKey?: string | null;
     autoAllocate?: boolean;
+    deferSync?: boolean;
   }) => Promise<{
     success: boolean;
     duplicate?: boolean;
@@ -95,6 +96,8 @@ interface GlobalAdvanceContextType {
     allocations?: ClientAdvanceAllocation[];
     invoiceAllocated?: number;
     cartAllocated?: number;
+    allocatedTotal?: number;
+    availableAmount?: number;
     error?: string;
   }>;
   allocateExistingAdvance: (params: {
@@ -125,6 +128,13 @@ interface GlobalAdvanceContextType {
     success: boolean;
     error?: string;
   }>;
+  reprocessUnallocatedAdvances: () => Promise<{
+    success: boolean;
+    processedCount?: number;
+    totalAllocated?: number;
+    error?: string;
+  }>;
+  syncAllModules: () => Promise<void>;
   reconcileLegacyAdvances: () => Promise<{
     success: boolean;
     migratedCount?: number;
@@ -375,7 +385,21 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
       return { success: false, error: error.message };
     }
 
-    await syncAllModules();
+    if (!params.deferSync) {
+      await syncAllModules();
+    }
+
+    const txn = data?.transaction as ClientAdvanceTransaction | undefined;
+    const invAlloc = Number(data?.invoice_allocated) || 0;
+    const cartAlloc = Number(data?.cart_allocated) || 0;
+    const allocatedTotal = round2(
+      txn?.allocated_amount !== undefined ? Number(txn.allocated_amount) || 0 : invAlloc + cartAlloc
+    );
+    const availableAmount = round2(
+      txn?.available_amount !== undefined
+        ? Number(txn.available_amount) || 0
+        : Math.max(0, amt - allocatedTotal)
+    );
 
     return {
       success: true,
@@ -383,10 +407,12 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
       duplicateReason: data?.duplicate_reason,
       reviewRequired: Boolean(data?.review_required),
       reviewReason: data?.review_reason,
-      transaction: data?.transaction as ClientAdvanceTransaction | undefined,
+      transaction: txn,
       allocations: (data?.allocations || []) as ClientAdvanceAllocation[],
-      invoiceAllocated: Number(data?.invoice_allocated) || 0,
-      cartAllocated: Number(data?.cart_allocated) || 0,
+      invoiceAllocated: invAlloc,
+      cartAllocated: cartAlloc,
+      allocatedTotal,
+      availableAmount,
     };
   };
 
@@ -512,6 +538,30 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   };
 
+  const reprocessUnallocatedAdvances: GlobalAdvanceContextType['reprocessUnallocatedAdvances'] = async () => {
+    const auth = await requireAuthSession();
+    if (auth.error) return { success: false, error: auth.error };
+
+    const { data, error } = await supabase.rpc('global_reprocess_unallocated_advances');
+    if (error) {
+      if (isRpcMissingError(error)) {
+        return {
+          success: false,
+          error:
+            'Recovery RPC (global_reprocess_unallocated_advances) is not installed yet. Copy and run the updated Global Advance SQL in Settings & SQL first.',
+        };
+      }
+      return { success: false, error: error.message };
+    }
+
+    await syncAllModules();
+    return {
+      success: true,
+      processedCount: Number(data?.processed_count) || 0,
+      totalAllocated: Number(data?.total_allocated) || 0,
+    };
+  };
+
   return (
     <GlobalAdvanceContext.Provider
       value={{
@@ -531,6 +581,8 @@ export const GlobalAdvanceProvider: React.FC<{ children: React.ReactNode }> = ({
         allocateExistingAdvance,
         reverseAllocation,
         resolveAdvanceReview,
+        reprocessUnallocatedAdvances,
+        syncAllModules,
         reconcileLegacyAdvances,
       }}
     >

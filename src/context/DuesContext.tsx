@@ -68,7 +68,7 @@ interface DuesContextType {
     invoicesToInsert: Omit<Invoice, 'id'>[],
     invoicesToUpdate: { id: string; data: Partial<Invoice> }[],
     batchMeta: { fileName: string; fileSize: number; totalRows: number; skippedCount: number }
-  ) => Promise<{ success: boolean; error?: string }>;
+  ) => Promise<{ success: boolean; batchId?: string; error?: string }>;
   loadSampleDuesData: () => Promise<void>;
   deleteImportBatch: (batchId: string) => Promise<void>;
   clearAllDuesData: () => Promise<void>;
@@ -942,7 +942,7 @@ const DEFAULT_NGOS: NGO[] = [
         return next;
       });
 
-      return { success: true };
+      return { success: true, batchId };
     } catch (err: unknown) {
       return {
         success: false,

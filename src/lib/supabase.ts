@@ -64,7 +64,8 @@ export interface DetailedConnectionTest {
   cartDueRpcReady: boolean; // True if upgraded atomic financial RPCs & columns are installed
   cartDueClinicColumnReady: boolean; // True if cart_due_records.clinic_name exists
   globalAdvanceConnected: boolean; // True if all 3 client_advance_* tables exist and respond
-  globalAdvanceRpcReady: boolean; // True if global_preview_client_advance RPC is installed
+  globalAdvanceRpcReady: boolean; // True if latest CTE-fixed Global Advance & reprocess RPCs are installed
+  globalAdvanceSqlError?: string;
   tablesFound: Record<string, boolean>;
   cartDueTablesFound: Record<string, boolean>;
   globalAdvanceTablesFound: Record<string, boolean>;
@@ -274,11 +275,41 @@ export async function runComprehensiveConnectionTest(): Promise<DetailedConnecti
         const { error: revRpcErr } = await supabase.rpc('global_reverse_advance_allocation', {
           p_allocation_id: '00000000-0000-0000-0000-000000000000',
         });
-        const advRpcMissing =
-          advRpcErr?.code === 'PGRST202' || advRpcErr?.message?.toLowerCase().includes('could not find the function');
-        const revRpcMissing =
-          revRpcErr?.code === 'PGRST202' || revRpcErr?.message?.toLowerCase().includes('could not find the function');
-        result.globalAdvanceRpcReady = !allocColErr && !advRpcMissing && !revRpcMissing;
+        const { error: reprocessRpcErr } = await supabase.rpc('global_reprocess_unallocated_advances');
+
+        const isMissing = (err: { code?: string; message?: string } | null | undefined) =>
+          Boolean(
+            err &&
+              (err.code === 'PGRST202' ||
+                err.code === '42883' ||
+                err.message?.toLowerCase().includes('could not find the function'))
+          );
+
+        const advRpcSqlBroken = Boolean(
+          advRpcErr?.message &&
+            (advRpcErr.message.toLowerCase().includes('union') ||
+              advRpcErr.message.toLowerCase().includes('order by'))
+        );
+
+        const advRpcMissing = isMissing(advRpcErr);
+        const revRpcMissing = isMissing(revRpcErr);
+        const reprocessRpcMissing = isMissing(reprocessRpcErr);
+
+        if (advRpcSqlBroken) {
+          result.globalAdvanceSqlError = advRpcErr?.message;
+        } else if (reprocessRpcMissing) {
+          result.globalAdvanceSqlError =
+            'Latest Global Advance SQL upgrade (CTE ORDER BY fix + global_reprocess_unallocated_advances RPC) is not installed yet.';
+        } else if (allocColErr) {
+          result.globalAdvanceSqlError = allocColErr.message;
+        }
+
+        result.globalAdvanceRpcReady =
+          !allocColErr &&
+          !advRpcMissing &&
+          !revRpcMissing &&
+          !reprocessRpcMissing &&
+          !advRpcSqlBroken;
       }
 
       result.writeStatus = result.authSessionActive ? 'PASS' : 'FAIL';

@@ -49,22 +49,11 @@ export const CartDueOverview: React.FC<CartDueOverviewProps> = ({
     overdueFollowups,
     completeFollowup,
   } = useCartDue();
-  const { totalGlobalAdvanceAvailable, transactions: globalAdvanceTxs } = useGlobalAdvance();
+  const { totals: globalTotals } = useGlobalAdvance();
 
-  const combinedAvailableAdvance = Math.round((availableAdvanceCredit + totalGlobalAdvanceAvailable) * 100) / 100;
-  const globalCartCollections = Math.round(
-    globalAdvanceTxs
-      .filter(t => t.status !== 'Reversed')
-      .reduce(
-        (sum, t) =>
-          sum +
-          (t.source_module === 'CART_IMPORT' || t.source_module === 'CART_DIRECT'
-            ? Number(t.amount_received) || 0
-            : Number(t.cart_deducted) || 0),
-        0
-      ) * 100
-  ) / 100;
-  const combinedTotalCollection = Math.round((totalCollectionReceived + globalCartCollections) * 100) / 100;
+  const combinedAvailableAdvance =
+    Math.round((availableAdvanceCredit + globalTotals.totalAvailableAdvanceCredit) * 100) / 100;
+  const combinedTotalCollection = totalCollectionReceived;
 
   const [selectedRecordForPayment, setSelectedRecordForPayment] = useState<CartDueRecord | null>(null);
   const [followupModalOpen, setFollowupModalOpen] = useState(false);

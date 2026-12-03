@@ -122,6 +122,8 @@ export const DatabaseMigrationView: React.FC = () => {
                   }`}>
                     {testResult.globalAdvanceConnected && testResult.globalAdvanceRpcReady
                       ? 'Global Advance Ledger Active'
+                      : testResult.globalAdvanceConnected
+                      ? 'Global Advance SQL Upgrade Needed'
                       : 'Global Advance SQL Pending'}
                   </span>
                 )}
@@ -185,6 +187,18 @@ export const DatabaseMigrationView: React.FC = () => {
                 </>
               )}{' '}
               Copy and run the <strong>Cart Due Migration SQL</strong> below in Supabase SQL Editor.
+            </div>
+          </div>
+        )}
+
+        {testResult && testResult.globalAdvanceConnected && !testResult.globalAdvanceRpcReady && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Global Advance SQL Upgrade Required:</strong>{' '}
+              {testResult.globalAdvanceSqlError ||
+                'Your Supabase project does not yet have the updated CTE UNION ORDER BY fix for global_preview_client_advance / _internal_allocate_client_advance and the global_reprocess_unallocated_advances RPC.'}{' '}
+              Select <strong>Global Advance SQL (3 Tables + RPCs)</strong> below, click <strong>Copy Migration SQL</strong>, and execute it in your Supabase SQL Editor.
             </div>
           </div>
         )}

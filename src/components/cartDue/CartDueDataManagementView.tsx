@@ -23,6 +23,14 @@ import {
 } from '../../services/cartDueImportService';
 import { CartDueDuplicateResolution, CartDueRecord } from '../../types';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import {
+  ImportAdvanceSummaryCard,
+  ImportAdvanceSummaryMetrics,
+  FailedAdvanceRetryItem,
+} from '../shared/ImportAdvanceSummaryCard';
+import { round2 } from '../../services/globalAdvanceEngine';
+
+const CART_ADV_RETRY_STORAGE_KEY = 'maxpetz_cart_failed_advance_retries_v1';
 
 interface CartDueDataManagementViewProps {
   focusSection?: 'all' | 'import' | 'history' | 'manage';
@@ -37,11 +45,12 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
     importErrors,
     clinicColumnReady,
     commitImport,
+    recordImportErrors,
     deleteBatch,
     deleteSelectedRecords,
     deleteAllCartDueData,
   } = useCartDue();
-  const { previewAdvance, receiveAndAllocateAdvance } = useGlobalAdvance();
+  const { previewAdvance, receiveAndAllocateAdvance, syncAllModules } = useGlobalAdvance();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -53,13 +62,36 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
   } | null>(null);
 
   const [importing, setImporting] = useState(false);
+  const [retryingAdvances, setRetryingAdvances] = useState(false);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
   const [importErrorMsg, setImportErrorMsg] = useState<string | null>(null);
+  const [importSummary, setImportSummary] = useState<ImportAdvanceSummaryMetrics | null>(null);
+  const [failedAdvanceRows, setFailedAdvanceRows] = useState<FailedAdvanceRetryItem[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(CART_ADV_RETRY_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as FailedAdvanceRetryItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Selection for deletion
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState(false);
   const [confirmBatchDeleteId, setConfirmBatchDeleteId] = useState<string | null>(null);
+
+  const saveRetryQueue = (rows: FailedAdvanceRetryItem[]) => {
+    setFailedAdvanceRows(rows);
+    try {
+      if (rows.length > 0) {
+        sessionStorage.setItem(CART_ADV_RETRY_STORAGE_KEY, JSON.stringify(rows));
+      } else {
+        sessionStorage.removeItem(CART_ADV_RETRY_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+  };
 
   const showImport = focusSection === 'all' || focusSection === 'import';
   const showHistory = focusSection === 'all' || focusSection === 'history';
@@ -135,12 +167,24 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
         return;
       }
 
-      let advNote = '';
-      const advanceErrors: string[] = [];
+      const recordsImportedCount = recordsToInsert.length + recordsToUpdate.length;
+      const summary: ImportAdvanceSummaryMetrics = {
+        fileName: parseResult.fileName,
+        recordsImported: recordsImportedCount,
+        advanceCreatedCount: 0,
+        advanceFailedCount: 0,
+        totalAdvanceReceived: 0,
+        totalAdvanceAllocated: 0,
+        invoiceDuesDeducted: 0,
+        cartDueDeducted: 0,
+        availableAdvanceCredit: 0,
+        duplicateAdvancesSkipped: 0,
+        failedAllocationsCount: 0,
+        reviewRequiredCount: 0,
+      };
+      const newFailedRows: FailedAdvanceRetryItem[] = [];
+
       if (parseResult.stagedAdvances && parseResult.stagedAdvances.length > 0) {
-        let processed = 0;
-        let flagged = 0;
-        let dupBlocked = 0;
         for (const adv of parseResult.stagedAdvances) {
           const advRes = await receiveAndAllocateAdvance({
             clientId: adv.clientId,
@@ -151,33 +195,81 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
             referenceNo: adv.referenceNo || null,
             notes: adv.notes || null,
             sourceModule: 'CART_DUE',
+            sourceBatchId: res.batchId || null,
             idempotencyKey: adv.idempotencyKey,
             autoAllocate: true,
+            deferSync: true,
           });
-          if (advRes.duplicate) dupBlocked += 1;
-          else if (advRes.reviewRequired) flagged += 1;
-          else if (advRes.success) processed += 1;
-          else {
-            advanceErrors.push(
-              `Row ${adv.rowIndex} (${adv.clientId || adv.clientName}): ${advRes.error || 'Advance allocation failed'}`
-            );
+
+          if (advRes.duplicate) {
+            summary.duplicateAdvancesSkipped += 1;
+          } else if (advRes.success) {
+            summary.advanceCreatedCount += 1;
+            summary.totalAdvanceReceived = round2(summary.totalAdvanceReceived + adv.advanceAmount);
+            if (advRes.reviewRequired) {
+              summary.reviewRequiredCount += 1;
+              summary.availableAdvanceCredit = round2(
+                summary.availableAdvanceCredit + (advRes.availableAmount ?? adv.advanceAmount)
+              );
+            } else {
+              const invAlloc = advRes.invoiceAllocated || 0;
+              const cartAlloc = advRes.cartAllocated || 0;
+              const totAlloc = advRes.allocatedTotal ?? round2(invAlloc + cartAlloc);
+              summary.invoiceDuesDeducted = round2(summary.invoiceDuesDeducted + invAlloc);
+              summary.cartDueDeducted = round2(summary.cartDueDeducted + cartAlloc);
+              summary.totalAdvanceAllocated = round2(summary.totalAdvanceAllocated + totAlloc);
+              summary.availableAdvanceCredit = round2(
+                summary.availableAdvanceCredit + (advRes.availableAmount ?? Math.max(0, adv.advanceAmount - totAlloc))
+              );
+            }
+          } else {
+            summary.advanceFailedCount += 1;
+            summary.failedAllocationsCount += 1;
+            newFailedRows.push({
+              row: adv,
+              batchId: res.batchId,
+              error: advRes.error || 'Advance allocation failed',
+            });
           }
         }
-        advNote = ` Global Advances: ${processed} allocated/credited, ${flagged} flagged for review, ${dupBlocked} duplicate(s) blocked${
-          advanceErrors.length > 0 ? `, ${advanceErrors.length} failed` : ''
-        }.`;
+
+        await syncAllModules();
+
+        if (newFailedRows.length > 0 && res.batchId) {
+          await recordImportErrors(
+            res.batchId,
+            newFailedRows.map(f => ({
+              rowIndex: f.row.rowIndex,
+              clientId: f.row.clientId,
+              clientName: f.row.clientName,
+              raw: {
+                Clientid: f.row.clientId,
+                Client: f.row.clientName,
+                AdvanceAmount: f.row.advanceAmount,
+                AdvanceDate: f.row.advanceDate,
+                AdvanceReference: f.row.referenceNo,
+              },
+              error: `Global Advance Error: ${f.error}`,
+            }))
+          );
+        }
       }
 
-      if (advanceErrors.length > 0) {
+      setImportSummary(summary);
+      saveRetryQueue(newFailedRows);
+
+      if (newFailedRows.length > 0) {
         setImportErrorMsg(
-          `Cart Due rows saved (${recordsToInsert.length} inserted, ${recordsToUpdate.length} updated), but ${advanceErrors.length} Global Advance row(s) failed: ${advanceErrors[0]}`
+          `Cart Due rows saved (${recordsToInsert.length} inserted, ${recordsToUpdate.length} updated), but ${newFailedRows.length} Global Advance row(s) failed to allocate/save: ${newFailedRows[0].error}`
         );
+        setParseResult(null);
+        setDuplicateCheckResult(null);
         setImporting(false);
         return;
       }
 
       setImportSuccessMsg(
-        `Successfully imported ${recordsToInsert.length} new Cart Due records and updated ${recordsToUpdate.length} records.${advNote}`
+        `Successfully imported ${recordsToInsert.length} new Cart Due records and updated ${recordsToUpdate.length} records.`
       );
       setParseResult(null);
       setDuplicateCheckResult(null);
@@ -185,6 +277,93 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
       setImportErrorMsg(err instanceof Error ? err.message : 'Import failed unexpectedly');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleRetryFailedAdvances = async () => {
+    if (failedAdvanceRows.length === 0) return;
+    setRetryingAdvances(true);
+    setImportErrorMsg(null);
+    setImportSuccessMsg(null);
+
+    const remainingFailed: FailedAdvanceRetryItem[] = [];
+    const nextSummary: ImportAdvanceSummaryMetrics = importSummary
+      ? { ...importSummary }
+      : {
+          fileName: 'Retry Pending Advances',
+          recordsImported: 0,
+          advanceCreatedCount: 0,
+          advanceFailedCount: 0,
+          totalAdvanceReceived: 0,
+          totalAdvanceAllocated: 0,
+          invoiceDuesDeducted: 0,
+          cartDueDeducted: 0,
+          availableAdvanceCredit: 0,
+          duplicateAdvancesSkipped: 0,
+          failedAllocationsCount: 0,
+          reviewRequiredCount: 0,
+        };
+
+    nextSummary.advanceFailedCount = 0;
+    nextSummary.failedAllocationsCount = 0;
+
+    for (const item of failedAdvanceRows) {
+      const adv = item.row;
+      const advRes = await receiveAndAllocateAdvance({
+        clientId: adv.clientId,
+        clientName: adv.clientName,
+        amount: adv.advanceAmount,
+        advanceDate: adv.advanceDate,
+        paymentMode: adv.paymentMode,
+        referenceNo: adv.referenceNo || null,
+        notes: adv.notes || null,
+        sourceModule: 'CART_DUE',
+        sourceBatchId: item.batchId || null,
+        idempotencyKey: adv.idempotencyKey,
+        autoAllocate: true,
+        deferSync: true,
+      });
+
+      if (advRes.duplicate) {
+        nextSummary.duplicateAdvancesSkipped += 1;
+      } else if (advRes.success) {
+        nextSummary.advanceCreatedCount += 1;
+        nextSummary.totalAdvanceReceived = round2(nextSummary.totalAdvanceReceived + adv.advanceAmount);
+        if (advRes.reviewRequired) {
+          nextSummary.reviewRequiredCount += 1;
+          nextSummary.availableAdvanceCredit = round2(
+            nextSummary.availableAdvanceCredit + (advRes.availableAmount ?? adv.advanceAmount)
+          );
+        } else {
+          const invAlloc = advRes.invoiceAllocated || 0;
+          const cartAlloc = advRes.cartAllocated || 0;
+          const totAlloc = advRes.allocatedTotal ?? round2(invAlloc + cartAlloc);
+          nextSummary.invoiceDuesDeducted = round2(nextSummary.invoiceDuesDeducted + invAlloc);
+          nextSummary.cartDueDeducted = round2(nextSummary.cartDueDeducted + cartAlloc);
+          nextSummary.totalAdvanceAllocated = round2(nextSummary.totalAdvanceAllocated + totAlloc);
+          nextSummary.availableAdvanceCredit = round2(
+            nextSummary.availableAdvanceCredit + (advRes.availableAmount ?? Math.max(0, adv.advanceAmount - totAlloc))
+          );
+        }
+      } else {
+        nextSummary.advanceFailedCount += 1;
+        nextSummary.failedAllocationsCount += 1;
+        remainingFailed.push({
+          ...item,
+          error: advRes.error || 'Advance allocation failed',
+        });
+      }
+    }
+
+    await syncAllModules();
+    setImportSummary(nextSummary);
+    saveRetryQueue(remainingFailed);
+    setRetryingAdvances(false);
+
+    if (remainingFailed.length > 0) {
+      setImportErrorMsg(`${remainingFailed.length} advance row(s) still failed: ${remainingFailed[0].error}`);
+    } else {
+      setImportSuccessMsg('All previously failed Global Advance rows were saved and allocated cleanly.');
     }
   };
 
@@ -268,8 +447,21 @@ export const CartDueDataManagementView: React.FC<CartDueDataManagementViewProps>
         </div>
       )}
 
-      {/* Notifications */}
-      {importSuccessMsg && (
+      {/* Notifications & 10-Metric Import Summary */}
+      {(importSummary || failedAdvanceRows.length > 0) && (
+        <ImportAdvanceSummaryCard
+          summary={importSummary}
+          failedRows={failedAdvanceRows}
+          retrying={retryingAdvances}
+          onRetryFailed={handleRetryFailedAdvances}
+          onDismiss={() => {
+            setImportSummary(null);
+            saveRetryQueue([]);
+          }}
+        />
+      )}
+
+      {importSuccessMsg && !importSummary && (
         <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
           <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="flex-1 font-medium">{importSuccessMsg}</div>
